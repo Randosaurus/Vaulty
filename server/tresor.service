@@ -1,0 +1,42 @@
+[Unit]
+Description=Tresor (PocketBase)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=tresor
+Group=tresor
+WorkingDirectory=/opt/tresor
+# nur lokal erreichbar; nach aussen spaeter nur ueber den HTTPS-Vorbau
+ExecStart=/opt/tresor/pocketbase serve --http=127.0.0.1:8090 --dir=/opt/tresor/pb_data --publicDir=/opt/tresor/pb_public --hooksDir=/opt/tresor/pb_hooks --migrationsDir=/opt/tresor/pb_migrations --origins=https://tresor.example.com
+# STRATO mailbox for "Passwort vergessen" and "Anmeldeadresse ändern" (root only, read by systemd)
+EnvironmentFile=-/etc/tresor-smtp.env
+Restart=on-failure
+RestartSec=5
+
+# Einsperren: Programm darf nur in pb_data schreiben
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/tresor/pb_data
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=false
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

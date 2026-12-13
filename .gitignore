@@ -1,0 +1,15 @@
+# PocketBase runtime data (database, uploaded documents) - never commit
+pb_data/
+# PocketBase binary
+pocketbase.exe
+# Local configuration with API keys - never commit
+config/*.env
+!config/*.example.env
+# Frontend tooling
+node_modules/
+config/dev-login.txt
+# Downloaded backups for restore tests - never commit
+backup-test/
+# Real letters of the owner for local tests - never commit (the artificial rental letters already in git stay)
+testbriefe/
+__pycache__/

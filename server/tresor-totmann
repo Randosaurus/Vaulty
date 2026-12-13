@@ -1,0 +1,265 @@
+#!/bin/bash
+# Totmannschalter (installed as /usr/local/sbin/tresor-totmann, run every hour by tresor-totmann.timer).
+# Every opening of the Tresor is a sign of life (notfall.zuletzt_da, set by the server, pb_hooks/notfall.pb.js).
+# Without one for 60 days: "Bist du noch da?" to the owner, again 7, 14 and 21 days after the first;
+# 28 days after the first (88 days without opening) the Notfallmappe goes to the Vertrauenspersonen.
+# - Each step only after the previous one was really sent, at least 7 days earlier: after a long
+#   outage everything is postponed, the Mappe never goes out without the four questions.
+# - One step per run; the Mappe is retried per person until msmtp accepted it, nobody gets it twice.
+# - Opening the Tresor sets a new zuletzt_da: everything starts over (state is kept per zuletzt_da).
+# - Real mode sends between 08:00 and 19:59 only.
+# - Testmodus (switched on in the app, ends by itself after 24 hours): hours instead of days
+#   (question after 1 hour, then hourly), the Mappe goes ONLY to the test address, marked as test.
+#   The real Vertrauenspersonen never get anything while it runs.
+#   tresor-totmann           run (hourly)
+#   tresor-totmann --probe   show the state of every switch, send nothing, remember nothing
+# Tests: TRESOR_DB, TRESOR_NOW (seconds since 1970), TRESOR_STATE override the defaults.
+set -euo pipefail
+umask 077
+
+DB=${TRESOR_DB:-/opt/tresor/pb_data/data.db}
+STATE=${TRESOR_STATE:-/var/lib/tresor-totmann}
+MAIL_TEMPLATE=${TRESOR_MAIL_TEMPLATE:-"$(dirname -- "${BASH_SOURCE[0]}")/tresor-notfall-mail.txt"}
+NOW=${TRESOR_NOW:-$(date +%s)}
+SITE=https://tresor.example.com
+PROBE=
+[ "${1:-}" = --probe ] && PROBE=1
+[[ $NOW =~ ^[0-9]+$ ]] || { echo "Zeit ungültig: $NOW" >&2; exit 1; }
+mkdir -p "$STATE"
+
+# Never two runs at once, e.g. a manual start during the timer run (Prüfrunde 2, A14).
+# (flock is missing only in the local Windows test shell.)
+if command -v flock >/dev/null; then
+  exec 9>"$STATE/.lock"
+  flock -n 9 || { echo "Läuft gerade schon, dieser Start endet ohne etwas zu tun." >&2; exit 0; }
+fi
+touch "$STATE/state"   # lines: "<mode> <owner> <zuletzt_da> <step> <target> <sent at>"; steps 1-4 questions, 5 Mappe, 6 owner told
+TOL=600                # timer jitter: a step may come up to 10 minutes "early"
+
+WEEKDAY=(So Mo Di Mi Do Fr Sa)
+show_day() { echo "${WEEKDAY[$(date -d "@$1" +%w)]}, $(date -d "@$1" +%d.%m.%Y)"; }
+show_time() { date -d "@$1" "+%d.%m.%Y um %H:%M Uhr"; }
+mail_ok() { [[ $1 =~ ^[^@[:space:][:cntrl:]]+@[^@[:space:][:cntrl:]]+\.[^@[:space:][:cntrl:]]+$ ]]; }
+subject() {
+  local LC_ALL=C.UTF-8 rest=$1 prefix= encoded
+  encoded=$(printf '%s' "$rest" | base64 -w0)
+  if [ "${#encoded}" -le 56 ]; then printf '=?UTF-8?B?%s?=' "$encoded"; return; fi
+  # Fold long headers at Unicode character boundaries, within the encoded-word length limit.
+  while [ -n "$rest" ]; do
+    encoded=$(printf '%s' "${rest:0:10}" | base64 -w0)
+    printf '%s=?UTF-8?B?%s?=' "$prefix" "$encoded"
+    prefix=$'\n '
+    rest=${rest:10}
+  done
+}
+oneline() { local v=${1//[[:cntrl:]]/ }; echo "${v:0:100}"; }
+q() { sqlite3 -readonly -noheader -separator $'\t' "$DB" "$1" | tr -d '\r'; }   # (\r: sqlite3 on Windows, local tests)
+unhex() { printf '%b' "$(sed 's/../\\x&/g' <<< "${1#x}")"; }   # "x48C3A4" -> "Hä" (input checked to be hex pairs)
+# ENVIRON instead of awk -v: -v would turn backslashes in the key into escapes (Prüfrunde 2, A14)
+sent_at() { K="$1 $2 $3 $4 $5" awk 'BEGIN { k = ENVIRON["K"] } substr($0, 1, length(k) + 1) == k " " { print $6; exit }' "$STATE/state"; }
+render_mail_text() { # template, owner name, contact name, last sign of life
+  local rest=$1 token value rendered=
+  local tokens='\[(Dein Name|Kontaktname|Zuletzt entsperrt)\]'
+  while [[ $rest =~ $tokens ]]; do
+    token=${BASH_REMATCH[0]}
+    case "${BASH_REMATCH[1]}" in
+      "Dein Name") value=$2 ;;
+      "Kontaktname") value=$3 ;;
+      "Zuletzt entsperrt") value=$4 ;;
+    esac
+    rendered+="${rest%%"$token"*}$value"
+    rest=${rest#*"$token"}
+  done
+  printf '%s' "$rendered$rest"
+}
+mark() { [ -n "$PROBE" ] || echo "$1 $2 $3 $4 $5 $NOW" >> "$STATE/state"; }
+FROM=$( { [ -r /etc/msmtprc ] && sed -n 's/^from //p' /etc/msmtprc | head -1; } || true)
+# Mail body as base64 in lines of 76 (CRLF text inside): no line ever exceeds the 998-byte limit,
+# however long a paragraph of the Mappe text is.
+body64() { printf '%s\n' "$1" | sed 's/$/\r/' | base64 -w 76; }
+send() { # to, subject, body, sender name (default Vaulty), reply-to (optional)
+  local reply=
+  if [ -n "${5:-}" ] && mail_ok "$5"; then reply=$5; fi
+  if [ -n "$PROBE" ]; then printf '===== an %s: %s%s =====\n%s\n\n' "$1" "$2" "${reply:+ (Antwort an $reply)}" "$3"; return 0; fi
+  mail_ok "$1" || { echo "Ungültige Mail-Adresse: $1" >&2; return 1; }
+  {
+    printf 'From: %s <%s>\nTo: %s\n' "$(subject "${4:-Vaulty}")" "$FROM" "$1"
+    [ -n "$reply" ] && printf 'Reply-To: %s\n' "$reply"
+    printf 'Subject: %s\nMIME-Version: 1.0\nContent-Type: text/plain; charset=utf-8\nContent-Transfer-Encoding: base64\n\n' "$(subject "$2")"
+    body64 "$3"
+  } | msmtp -- "$1"
+}
+
+TEST_ACTIVE="n.testmodus = 1 AND n.test_bis != '' AND CAST(strftime('%s', n.test_bis) AS INTEGER) > $NOW"
+# owner, mode, address. 0: send. 1: stop the series (opened, switched off, mode changed).
+# 2: this address is no longer a recipient (the others still get theirs).
+still_due() {
+  local mail=${3//\'/\'\'} mode_cond person_cond base
+  if [ "$2" = test ]; then
+    mode_cond="($TEST_ACTIVE)"; person_cond="lower(n.test_mail) = lower('$mail')"
+  else
+    mode_cond="NOT ($TEST_ACTIVE)"
+    person_cond="EXISTS (SELECT 1 FROM json_each(n.personen) p WHERE lower(json_extract(p.value, '\$.mail')) = lower('$mail'))"
+  fi
+  base="FROM notfall n WHERE n.owner = '$1' AND n.aktiv = 1 AND CAST(strftime('%s', n.zuletzt_da) AS INTEGER) = $seen AND $mode_cond"
+  [ "$(q "SELECT count(*) $base")" = 1 ] || return 1
+  [ "$(q "SELECT count(*) $base AND $person_cond")" = 1 ] || return 2
+}
+
+# Nachfragen and "Mappe verschickt" always go to the login address (as the app says).
+RECIPIENT="COALESCE(NULLIF(u.email, ''), '-')"
+rows=$(q "SELECT n.owner, $RECIPIENT, CAST(strftime('%s', n.zuletzt_da) AS INTEGER),
+                 CASE WHEN n.testmodus = 1 AND n.test_bis != '' AND CAST(strftime('%s', n.test_bis) AS INTEGER) > $NOW THEN 1 ELSE 0 END,
+                 COALESCE(NULLIF(n.test_mail, ''), '-'), COALESCE(NULLIF(trim(n.name), ''), '-')
+          FROM notfall n JOIN vaults v ON v.owner = n.owner JOIN users u ON u.id = n.owner
+          WHERE n.aktiv = 1 AND v.confirmed = 1 AND COALESCE(n.zuletzt_da, '') != ''
+          ORDER BY n.owner")
+
+failed=0
+keep=""   # "owner zuletzt_da" of every switch that is on: only their state lines are kept
+hour=$(date -d "@$NOW" +%H)
+while IFS=$'\t' read -r owner addr seen test test_mail name; do
+  [ -n "$owner" ] || continue
+  [[ $owner =~ ^[a-z0-9]{15}$ && $seen =~ ^[0-9]+$ ]] || { echo "Unlesbarer Eintrag: $owner" >&2; failed=1; continue; }
+  keep+="$owner $seen"$'\n'
+  name=$(oneline "$name")
+  if [ "$test" = 1 ]; then
+    mode=test; U=3600; FIRST=3600; GAP=3600; tag="[TEST] "
+    testnote="Das ist ein Probelauf (Testmodus): Die Notfallmappe geht nur an deine Test-Adresse."
+    testhead=$'PROBELAUF: Das ist ein Test des Totmannschalters. Es ist nichts passiert.\n\n'
+  else
+    mode=echt; U=86400; FIRST=$((60 * 86400)); GAP=$((7 * 86400)); tag=""; testnote=""; testhead=""
+    if [ -z "$PROBE" ] && { [ "$hour" -lt 8 ] || [ "$hour" -ge 20 ]; }; then continue; fi
+  fi
+  away=$(( NOW - seen ))
+
+  # Vertrauenspersonen (in test mode only the test address)
+  persons=()
+  if [ "$mode" = test ]; then
+    persons+=("Test-Adresse"$'\t'"$test_mail")
+  else
+    while IFS=$'\t' read -r pname pmail; do
+      [ -n "$pmail" ] && persons+=("$(oneline "$pname")"$'\t'"$pmail")
+    done <<< "$(q "SELECT COALESCE(NULLIF(json_extract(p.value, '$.name'), ''), '-'), json_extract(p.value, '$.mail')
+                   FROM notfall n, json_each(n.personen) p WHERE n.owner = '$owner'")"
+  fi
+  [ ${#persons[@]} -gt 0 ] || { echo "Tresor $owner: keine Vertrauensperson." >&2; failed=1; continue; }
+  who=""
+  for p in "${persons[@]}"; do who+="${p%%$'\t'*} (${p#*$'\t'}), "; done
+  who=${who%, }
+
+  # how far is it?
+  done_q=0; last=0
+  for k in 1 2 3 4; do
+    t=$(sent_at "$mode" "$owner" "$seen" "$k" owner)
+    [ -n "$t" ] && { done_q=$k; last=$t; }
+  done
+  [ -n "$PROBE" ] && echo "Tresor $owner ($mode): $((away / U)) $([ $mode = test ] && echo Stunden || echo Tage) ohne Öffnen, $done_q von 4 Nachfragen verschickt."
+
+  if [ "$done_q" -lt 4 ]; then
+    k=$((done_q + 1))
+    [ "$away" -ge $((FIRST + done_q * GAP)) ] || continue
+    [ "$done_q" -eq 0 ] || [ $((NOW - last)) -ge $((GAP - TOL)) ] || continue
+    earliest=$(( NOW + (5 - k) * GAP ))
+    if [ "$mode" = test ]; then
+      since="seit $((away / 3600)) Stunden"; when="frühestens am $(show_time "$earliest")"
+    else
+      since="seit $((away / 86400)) Tagen"; when="frühestens am $(show_day "$earliest")"
+    fi
+    body="${tag}Du hast Vaulty $since nicht geöffnet (zuletzt am $(show_time "$seen")).
+
+Wenn das so bleibt, schickt Vaulty deine Notfallmappe $when an: $who.
+
+Öffnen genügt (Face ID, Windows Hello oder Notfallcode), dann ist alles zurückgesetzt:
+$SITE
+
+Hast du Vaulty in dieser Zeit geöffnet und bekommst diese Mail trotzdem, ist dein Lebenszeichen nicht angekommen. Öffne Vaulty noch einmal und achte auf einen Hinweis unten auf der Seite.
+
+Das ist Nachfrage $k von 4.
+$testnote"
+    if send "$addr" "${tag}Vaulty: Bist du noch da? (Nachfrage $k von 4)" "$body"; then
+      mark "$mode" "$owner" "$seen" "$k" owner
+    else
+      echo "Tresor $owner: Nachfrage $k ging nicht raus." >&2; failed=1
+    fi
+    continue
+  fi
+
+  # all four questions are out: the Mappe, once the last one is a full step old.
+  # No early start for this last step (Prüfrunde 3, A9): it never goes out before day 88.
+  [ $((NOW - last)) -ge "$GAP" ] && [ "$away" -ge $((FIRST + 4 * GAP)) ] || continue
+  # Read the subject, message and automatic list from one version of the row.
+  # Texts travel as hex: newer sqlite3 versions (3.50+) rewrite control characters and line
+  # breaks in their output, which must never garble or drop the Mappe.
+  stored=$(q "SELECT 'x' || hex(COALESCE(mail_subject, '')) || ' ' || COALESCE(mail_text_custom, 0) || ' x' ||
+                    hex(COALESCE(CASE WHEN mail_text_custom = 1 THEN mail_text ELSE anweisungen END, '')) ||
+                    ' x' || hex(COALESCE(liste, ''))
+              FROM notfall WHERE owner = '$owner' AND aktiv = 1
+                AND CAST(strftime('%s', zuletzt_da) AS INTEGER) = $seen")
+  [ -n "$stored" ] || continue
+  read -r saved_subject custom saved_text liste <<< "$stored"
+  [[ $saved_subject =~ ^x([0-9A-F]{2})*$ && $custom =~ ^[01]$ && $saved_text =~ ^x([0-9A-F]{2})*$ && $liste =~ ^x([0-9A-F]{2})*$ ]] ||
+    { echo "Tresor $owner: Notfallmappe nicht lesbar." >&2; failed=1; continue; }
+  saved_subject=$(unhex "$saved_subject"); saved_text=$(unhex "$saved_text"); liste=$(unhex "$liste")
+  if [ "$custom" = 1 ]; then
+    template=$saved_text
+  else
+    template=$(< "$MAIL_TEMPLATE")
+    anweisungen=${saved_text:-(Keine eigenen Anweisungen hinterlegt.)}
+    template=${template//\[Bisherige Anweisungen\]/"$anweisungen"}
+  fi
+  zuletzt=$(show_time "$seen")
+  from_name="Vaulty"; [ "$name" != "-" ] && from_name="$name (Vaulty)"   # the Mappe comes from the owner by name
+  all_sent=1
+  for p in "${persons[@]}"; do
+    pname=${p%%$'\t'*}; pmail=${p#*$'\t'}
+    [ -n "$(sent_at "$mode" "$owner" "$seen" 5 "$pmail")" ] && continue
+    # Read again before every single Mappe mail (Prüfrunde 3, A9): opening Vaulty, switching off,
+    # the end of test mode or removing this person stops the rest of the series at once.
+    due=0; still_due "$owner" "$mode" "$pmail" || due=$?
+    [ "$due" = 1 ] && { all_sent=0; break; }
+    [ "$due" = 2 ] && continue
+    message=$(render_mail_text "$template" "$name" "$pname" "$zuletzt")
+    # standard subject, same as the app (web/src/views/notfall.ts)
+    if [ "$name" != "-" ]; then mail_subject="$name: Notfallmappe für $pname"; else mail_subject="Notfallmappe für $pname"; fi
+    if [ -n "$saved_subject" ]; then
+      mail_subject=$(render_mail_text "$saved_subject" "$name" "$pname" "$zuletzt")
+    fi
+    body=$testhead
+    if [ -n "$message" ]; then body+="$message"$'\n\n'; fi
+    body+="Laufende Verträge"$'\n\n'
+    if [ -n "$liste" ]; then
+      body+="Die folgende Liste enthält Angaben zu laufenden Verträgen, Versicherungen und Banken."$'\n\n'"$liste"
+    else
+      body+="(Keine Einträge.)"
+    fi
+    # Replies (e.g. "Is everything ok?" after a false alarm) reach the owner, not the unread Vaulty mailbox.
+    if send "$pmail" "${tag}$mail_subject" "$body" "$from_name" "$addr"; then
+      mark "$mode" "$owner" "$seen" 5 "$pmail"
+    else
+      echo "Tresor $owner: Mappe an eine Vertrauensperson ging nicht raus." >&2; failed=1; all_sent=0
+    fi
+  done
+  if [ "$all_sent" = 1 ] && [ -z "$(sent_at "$mode" "$owner" "$seen" 6 owner)" ]; then
+    body="${tag}Vaulty hat deine Notfallmappe am $(show_time "$NOW") verschickt an: $who.
+
+Du hattest Vaulty seit $(show_time "$seen") nicht geöffnet und auf vier Nachfragen nicht reagiert.
+Wenn du das liest und alles in Ordnung ist: Öffne Vaulty und melde dich bei ihnen.
+$SITE"
+    if send "$addr" "${tag}Vaulty: Notfallmappe verschickt" "$body"; then
+      mark "$mode" "$owner" "$seen" 6 owner
+    else
+      failed=1
+    fi
+  fi
+done <<< "$rows"
+
+[ -n "$PROBE" ] && exit 0
+# Forget what is over: lines of an earlier sign of life or of a switch that is off.
+# (Lines of the current one stay, even long after the Mappe went out, so it never goes out twice.)
+printf '%s' "$keep" > "$STATE/keep"
+awk 'NR == FNR { k[$1 " " $2] = 1; next } ($2 " " $3) in k' "$STATE/keep" "$STATE/state" > "$STATE/state.neu"
+rm -f "$STATE/keep"
+mv "$STATE/state.neu" "$STATE/state"
+[ "$failed" -eq 0 ] || exit 1
+date -d "@$NOW" '+%F %T' > "$STATE/last-ok"

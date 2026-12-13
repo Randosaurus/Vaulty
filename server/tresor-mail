@@ -1,0 +1,551 @@
+#!/usr/bin/python3
+"""Watch a dedicated IMAP inbox and retain only encrypted, complete messages."""
+
+from email import policy
+from email.parser import BytesHeaderParser
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shlex
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+
+MAX_MESSAGE = 25 * 1024 * 1024
+# At most this many mails become letters per day; the rest waits in the mailbox for the next day.
+# Every imported mail is read by the AI on the owner's OpenAI key (Prüfrunde 2, C1a).
+DAILY_IMPORTS = 20
+RECIPIENT = re.compile(r"age1[02-9ac-hj-np-z]{58}")
+OWNER = re.compile(r"[a-z0-9]{15}")
+ADDRESS = re.compile(r"[a-z0-9._+%-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+", re.I)
+GMAIL_DOMAINS = {"gmail.com", "googlemail.com"}
+IDLE_RENEW = 240
+WAIT_SLICE = 10
+# Mail from an allowed address that fails the checks is moved here once, so it never blocks
+# the inbox. The Wachhund tells the owner about it a single time (pb_data/mail-import/rejected).
+REJECTED_FOLDER = "Vaulty-abgelehnt"
+# A mail whose signature cannot be checked (DNS down) waits at most this long, then it is refused
+# (Prüfrunde 3, A2): a mail must never block the import or keep the Wachhund alarmed forever.
+CHECK_LATER_LIMIT = 24 * 3600
+# ... and in between it is tried again only this often, so it never holds up other mails.
+RETRY_EVERY = 15 * 60
+# Mails fetched per round at most; mails waiting for a retry do not count, so older mails get their turn.
+MAILS_PER_ROUND = 20
+# A DNS name label as DKIM uses it (d=, s=). Longer or odd names never get a DNS lookup.
+DNS_LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?", re.I)
+# Headers that shape the letter in the app. Each may occur at most once, so no unsigned second copy
+# can be shown instead of the signed one. Subject must also be signed (every common provider does).
+SINGLE_HEADERS = (b"from", b"to", b"subject", b"date", b"mime-version", b"content-type", b"content-transfer-encoding")
+
+
+def account(path):
+    settings = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        fields = line.strip().split(maxsplit=1)
+        if len(fields) != 2:
+            continue
+        key, value = fields
+        if key in {"user", "password"}:
+            parts = shlex.split(value)
+            if len(parts) != 1 or key in settings:
+                raise ValueError("Invalid mail credentials")
+            settings[key] = parts[0]
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", settings.get("user", "")) or not settings.get("password"):
+        raise ValueError("Incomplete mail credentials")
+    return settings["user"], settings["password"]
+
+
+CONFIG_URL = "http://127.0.0.1:8090/api/tresor/mail-config"
+
+
+def fetch_config(token):
+    """The import's three settings from PocketBase, over its local-only address (Prüfrunde 3, C1).
+
+    The import never opens the database itself, so it needs no access to pb_data beyond mail-import."""
+    request = urllib.request.Request(CONFIG_URL, headers={"X-Tresor-Mail-Signal": token})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(request, timeout=10) as response:
+        if response.status != 200:
+            raise ValueError("Mail settings unavailable")
+        return json.loads(response.read(65536))
+
+
+def recipient(config):
+    """(owner, key, allowed senders) from the settings PocketBase gave, or None when the import is off."""
+    if not isinstance(config, dict) or not config.get("enabled"):
+        return None
+    if config.get("error"):
+        raise ValueError("Expected one valid mail recipient")
+    owner, key, senders, legacy = config.get("owner"), config.get("key"), config.get("senders"), config.get("sender")
+    if not isinstance(owner, str) or not isinstance(key, str):
+        raise ValueError("Expected one valid mail recipient with allowed senders")
+    if senders is None:
+        senders = [legacy]
+    if (not OWNER.fullmatch(owner) or not RECIPIENT.fullmatch(key) or not isinstance(senders, list)
+            or not senders or not all(isinstance(sender, str) and ADDRESS.fullmatch(sender) for sender in senders)):
+        raise ValueError("Expected one valid mail recipient with allowed senders")
+    return owner, key, frozenset(canonical_sender(sender) for sender in senders)
+
+
+def sync_folder(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def lock_message(raw, target, key):
+    # Write only ciphertext to disk, then publish the complete file with an atomic rename.
+    temp = tempfile.NamedTemporaryFile(dir=target.parent, prefix=".incoming-", delete=False)
+    path = Path(temp.name)
+    try:
+        with temp:
+            subprocess.run(["age", "-r", key], input=raw, stdout=temp, stderr=subprocess.DEVNULL, check=True, timeout=30)
+            if os.fstat(temp.fileno()).st_size <= len(raw):
+                raise RuntimeError("Incomplete encrypted file")
+            os.fsync(temp.fileno())
+        os.replace(path, target)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def message_id(address, signature):
+    # A verified message maps to the same document even if the same signed mail is replayed.
+    material = address.lower().encode() + b"\0" + signature
+    return hashlib.sha256(material).hexdigest()[:15]
+
+
+def delete_message(mailbox, uid):
+    mailbox.add_flags([uid], [b"\\Deleted"], silent=True)
+    mailbox.uid_expunge([uid])
+
+
+def reject_message(mailbox, uid, log, reason):
+    """Move a refused mail out of the inbox, then note when and why (never its content)."""
+    if not mailbox.folder_exists(REJECTED_FOLDER):
+        mailbox.create_folder(REJECTED_FOLDER)
+    if mailbox.has_capability("MOVE"):
+        mailbox.move([uid], REJECTED_FOLDER)
+    else:
+        mailbox.copy([uid], REJECTED_FOLDER)
+        delete_message(mailbox, uid)
+    with log.open("a", encoding="ascii") as file:
+        file.write(f"{int(time.time())} {reason}\n")
+
+
+def rejection_reason(raw, recipient_address):
+    """'an' when the Tresor address is not in To (CC, BCC, list), else 'signatur'."""
+    try:
+        headers = BytesHeaderParser(policy=policy.default).parsebytes(raw)
+        direct = [entry.addr_spec.lower() for field in headers.get_all("To", []) for entry in field.addresses]
+    except Exception:
+        direct = []
+    return "signatur" if recipient_address.lower() in direct else "an"
+
+
+class CheckLater(Exception):
+    """The signature could not be checked right now (DNS, network): keep the mail, try again later."""
+
+
+class Unreadable(Exception):
+    """The mail's headers cannot be taken apart at all: refused as 'unlesbar', never retried."""
+
+
+class DnsTrouble(Exception):
+    """No usable DNS answer right now (timeout, no server). Not a wrong signature."""
+
+
+def dkim_txt(name, timeout=5):
+    """DKIM key lookup for dkimpy. "Does not exist" means no key (None); a DNS outage raises DnsTrouble.
+
+    dkimpy's own lookup turns an unreachable DNS server into "missing key" and a timeout into a
+    failed check, so real mails would be refused during a DNS outage (Prüfrunde 3, A3)."""
+    import dns.exception
+    import dns.rdatatype
+    import dns.resolver
+
+    try:
+        answer = dns.resolver.resolve(name.decode("ascii"), dns.rdatatype.TXT, raise_on_no_answer=False,
+                                      lifetime=timeout, search=False)
+    except (dns.exception.Timeout, dns.resolver.NoNameservers, dns.resolver.NoResolverConfiguration, OSError):
+        raise DnsTrouble() from None
+    except (dns.exception.DNSException, UnicodeDecodeError):
+        return None  # NXDOMAIN, no TXT record, impossible name: there is no key
+    for rrset in answer.response.answer:
+        if rrset.rdtype == dns.rdatatype.TXT:
+            return b"".join(list(rrset.items)[0].strings)
+    return None
+
+
+def dns_name(text):
+    return 0 < len(text) <= 200 and all(DNS_LABEL.fullmatch(label) for label in text.split("."))
+
+
+def canonical_sender(address):
+    local, domain = address.lower().rsplit("@", 1)
+    return local + "@" + ("gmail.com" if domain in GMAIL_DOMAINS else domain)
+
+
+BARE_CR = re.compile(rb"\r(?!\n)")
+BARE_LF = re.compile(rb"(?<!\r)\n")
+
+
+def header_part(raw):
+    """The bytes up to the first empty line, as dkimpy splits them (CRLF or LF)."""
+    end = re.search(rb"\n\r?\n", raw)
+    return raw if end is None else raw[:end.start() + 1]
+
+
+def mail_headers(raw):
+    """From, To and dkimpy's raw header list, or Unreadable for a mail that cannot be taken apart.
+
+    Python's parser ends a line at a lone CR, dkimpy does not: a "From:" behind a lone CR was read as the
+    sender by the one and as part of a signed line by the other (Prüfrunde 5). So headers with a lone CR,
+    or with CRLF and lone LF mixed, are refused, and From and To are read from exactly the header lines
+    dkimpy hands to the signature check."""
+    import dkim
+
+    head = header_part(raw)
+    if BARE_CR.search(head) or (b"\r\n" in head and BARE_LF.search(head)):
+        raise Unreadable()
+    try:
+        raw_headers, _ = dkim.rfc822_parse(raw)
+        lines = b"".join(name + b":" + value for name, value in raw_headers if name.strip().lower() in (b"from", b"to"))
+        headers = BytesHeaderParser(policy=policy.default).parsebytes(lines + b"\r\n")
+        sender = headers.get_all("From", [])
+        direct_to = headers.get_all("To", [])
+        sender_ok = len(sender) == 1 and not sender[0].defects and len(sender[0].addresses) == 1
+        address = sender[0].addresses[0].addr_spec if sender_ok else ""
+        to_ok = len(direct_to) == 1 and not direct_to[0].defects
+        recipients = [entry.addr_spec.lower() for entry in direct_to[0].addresses] if to_ok else []
+    except Exception:
+        # A strange From (Python's parser), a header line without a name (dkimpy), ...
+        raise Unreadable() from None
+    return address, recipients, raw_headers
+
+
+def trusted_signature(raw, allowed_senders, recipient_address, dnsfunc=dkim_txt):
+    address, recipients, raw_headers = mail_headers(raw)
+    if not ADDRESS.fullmatch(address) or canonical_sender(address) not in allowed_senders:
+        return None
+    if recipient_address.lower() not in recipients:
+        return None
+    names = [name.strip().lower() for name, _ in raw_headers]
+    if any(names.count(name) > 1 for name in SINGLE_HEADERS):
+        return None
+    domain = canonical_sender(address).rsplit("@", 1)[1]
+    allowed_domains = GMAIL_DOMAINS if domain == "gmail.com" else {domain}
+    import dkim
+    from dkim.util import parse_tag_value
+
+    # The policy (domain, signed headers, no l=, algorithm) is read from the raw signature bytes with
+    # dkimpy's own parser, in dkimpy's own order. Never from Python's decoded header text: that one
+    # decodes RFC 2047 words (=?utf-8?q?...?=), so a hidden "d=gmail.com" would win over the real d=.
+    signatures = [value for name, value in raw_headers if name.lower() == b"dkim-signature"]
+    for index, value in enumerate(signatures[:8]):
+        if b"=?" in value:
+            continue  # encoded words never occur in real signatures
+        try:
+            tags = {name.decode("ascii"): text.decode("ascii") for name, text in parse_tag_value(value).items()}
+        except Exception:
+            continue  # malformed, duplicate tags, non-ASCII
+        signed = {name.strip().lower() for name in tags.get("h", "").split(":")}
+        signer = tags.get("d", "").strip().lower()
+        selector = tags.get("s", "").strip()
+        if signer not in allowed_domains or not {"from", "to", "subject"}.issubset(signed) or "l" in tags:
+            continue
+        if tags.get("a", "").strip().lower() not in {"rsa-sha256", "ed25519-sha256"}:
+            continue
+        if not dns_name(selector):
+            continue  # a 70-character selector would fail in dnspython the same way every time
+        try:
+            verifier = dkim.DKIM(raw, minkey=1024, timeout=5)
+            verified = verifier.verify(index, dnsfunc=dnsfunc)
+        except dkim.DKIMException:
+            continue  # dkimpy refused this signature (format, key, ...)
+        except Exception:
+            # DNS timeout, no server, or something unexpected on this server (e.g. a library missing):
+            # not a wrong signature, so never refuse the mail for it right away. The Wachhund notices the
+            # stalled import within the hour; after CHECK_LATER_LIMIT the mail is refused as "pruefung".
+            raise CheckLater() from None
+        # Belt and braces: the fields dkimpy actually verified must be the ones checked above.
+        checked = getattr(verifier, "signature_fields", None)
+        if checked is not None and checked.get(b"d", b"").strip().lower() != signer.encode("ascii"):
+            continue
+        if verified and tags.get("b"):
+            return (signer + ":" + "".join(tags["b"].split())).encode("ascii")
+    return None
+
+
+class Waiting:
+    """Mails whose signature could not be checked yet, with the time of the first try.
+
+    Kept in the owner's folder (survives restarts), by a hash of the mail, never its content."""
+
+    def __init__(self, spool):
+        self.file = spool / ".check-later"
+
+    def _read(self):
+        entries = {}
+        try:
+            for line in self.file.read_text(encoding="ascii").splitlines():
+                digest, first = line.split()
+                entries[digest] = int(first)
+        except (OSError, ValueError):
+            pass
+        return entries
+
+    def _write(self, entries):
+        now = int(time.time())
+        kept = {digest: first for digest, first in entries.items() if now - first < 3 * CHECK_LATER_LIMIT}
+        temporary = self.file.with_name(".check-later.tmp")
+        temporary.write_text("".join(f"{digest} {first}\n" for digest, first in kept.items()), encoding="ascii")
+        os.replace(temporary, self.file)
+
+    def first_try(self, digest):
+        entries = self._read()
+        if digest not in entries:
+            entries[digest] = int(time.time())
+            self._write(entries)
+        return entries[digest]
+
+    def forget(self, digest):
+        entries = self._read()
+        if entries.pop(digest, None) is not None:
+            self._write(entries)
+
+
+def import_message(mailbox, uid, spool, key, address, allowed_senders, still_enabled, waiting=None, on_new=None):
+    """True: new letter stored. False: handled without a new letter (refused, already stored).
+    None: the settings changed meanwhile, stop. CheckLater: keep the mail, try again later."""
+    waiting = waiting or Waiting(spool)
+    size = mailbox.fetch([uid], ["RFC822.SIZE"]).get(uid, {}).get(b"RFC822.SIZE")
+    if not isinstance(size, int) or size <= 0:
+        raise ValueError("Invalid mail size")
+    if size > MAX_MESSAGE:
+        # Too big for Vaulty: moved aside once (the owner is told), so it never blocks the import.
+        if not still_enabled():
+            return None
+        reject_message(mailbox, uid, spool.parent / "rejected", "groesse")
+        return False
+    raw = mailbox.fetch([uid], ["BODY.PEEK[]"]).get(uid, {}).get(b"BODY[]")
+    if not isinstance(raw, bytes) or len(raw) != size:
+        raise ValueError("Incomplete mail")
+    digest = hashlib.sha256(raw).hexdigest()[:32]
+    reason = None
+    try:
+        signature = trusted_signature(raw, allowed_senders, address)
+    except Unreadable:
+        signature, reason = None, "unlesbar"
+    except CheckLater:
+        if time.time() - waiting.first_try(digest) < CHECK_LATER_LIMIT:
+            raise
+        signature, reason = None, "pruefung"  # a whole day without a usable DNS answer
+    if not still_enabled():
+        return None
+    if not signature:
+        reject_message(mailbox, uid, spool.parent / "rejected", reason or rejection_reason(raw, address))
+        waiting.forget(digest)
+        return False
+    item = message_id(address, signature)
+    target = spool / (item + ".verified.age")
+    receipt = spool / (item + ".done")
+    new = not target.is_file() and not receipt.is_file()
+    if new:
+        lock_message(raw, target, key)
+    sync_folder(spool)
+    if new and on_new:
+        on_new()  # the day's counter is written before the mail leaves the inbox
+    delete_message(mailbox, uid)
+    waiting.forget(digest)
+    return new
+
+
+def sender_search(allowed_senders):
+    addresses = set(allowed_senders)
+    addresses.update(sender.removesuffix("@gmail.com") + "@googlemail.com"
+                     for sender in allowed_senders if sender.endswith("@gmail.com"))
+    return ["OR"] * (len(addresses) - 1) + [part for sender in sorted(addresses) for part in ("FROM", sender)]
+
+
+def imported_today(spool, today):
+    """Mails imported on `today`, from the counter file "<day> <count>" in the owner's folder."""
+    try:
+        day, count = (spool / ".imported-today").read_text(encoding="ascii").split()
+        return int(count) if day == today else 0
+    except (OSError, ValueError):
+        return 0
+
+
+def poll(mailbox, spool, key, address, allowed_senders, still_enabled, today=None, retry_at=None):
+    """Number of mails that could not be handled yet. Refused mails count as handled.
+
+    Every mail is handled on its own: one that fails waits RETRY_EVERY before its next try (`retry_at`,
+    kept by the caller for as long as the connection lasts), so it never holds up older mails."""
+    problems = 0
+    today = today or time.strftime("%Y-%m-%d")
+    count = imported_today(spool, today)
+    retry_at = {} if retry_at is None else retry_at
+    waiting = Waiting(spool)
+    fetched = 0
+
+    def counted():
+        nonlocal count
+        count += 1
+        (spool / ".imported-today").write_text(f"{today} {count}\n", encoding="ascii")
+
+    # This search only narrows the mailbox scan. The original signed headers are checked again.
+    for uid in reversed(mailbox.search(sender_search(allowed_senders))):
+        if not still_enabled() or count >= DAILY_IMPORTS or fetched >= MAILS_PER_ROUND:
+            break
+        if retry_at.get(uid, 0) > time.monotonic():
+            problems += 1
+            continue
+        fetched += 1
+        try:
+            if import_message(mailbox, uid, spool, key, address, allowed_senders, still_enabled, waiting, counted) is None:
+                break
+            retry_at.pop(uid, None)
+        except Exception:
+            # Never log the exception text (potentially containing message data).
+            retry_at[uid] = time.monotonic() + RETRY_EVERY
+            problems += 1
+    return problems
+
+
+def wake_browser(owner, token):
+    endpoint = "http://127.0.0.1:8090/api/tresor/mail-signal/" + owner
+    request = urllib.request.Request(endpoint, method="POST", headers={"X-Tresor-Mail-Signal": token})
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(request, timeout=4) as response:
+            return response.status == 204
+    except OSError:
+        return False
+
+
+def wait_for_mail(mailbox, renew_after, still_enabled, heartbeat):
+    """Stay in IDLE until an arrival, disconnect, configuration change or renewal."""
+    deadline = time.monotonic() + renew_after
+    mailbox.idle()
+    try:
+        while still_enabled():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return True
+            events = mailbox.idle_check(timeout=min(WAIT_SLICE, remaining))
+            if any(event[0] == b"BYE" for event in events):
+                raise ConnectionError("Mailbox closed the session")
+            heartbeat()
+            if any(len(event) > 1 and event[1] in (b"EXISTS", b"RECENT") for event in events):
+                return still_enabled()
+        return False
+    finally:
+        mailbox.idle_done()
+
+
+def watch_mailbox(mailbox, base, settings, choice, address, token):
+    capabilities = {value.upper() for value in mailbox.capabilities()}
+    if not {b"IDLE", b"UIDPLUS"}.issubset(capabilities):
+        raise RuntimeError("Required IMAP capabilities unavailable")
+    mailbox.select_folder("INBOX")
+    owner, key, allowed_senders = choice
+    spool = base / owner
+    spool.mkdir(exist_ok=True)
+    last_signal = set()
+    last_heartbeat = 0.0
+    problems = 0
+    last_reported = 0
+    retry_at = {}
+
+    def enabled():
+        return settings() == choice
+
+    def tick():
+        nonlocal last_signal, last_heartbeat
+        ready = {file.name for file in spool.glob("*.verified.age")}
+        if ready and ready - last_signal and wake_browser(owner, token):
+            last_signal = ready
+        elif not ready:
+            last_signal.clear()
+        now = time.monotonic()
+        if not problems and not (ready - last_signal) and now - last_heartbeat >= 30:
+            (base / "last-ok").touch()
+            last_heartbeat = now
+
+    while enabled():
+        problems = poll(mailbox, spool, key, address, allowed_senders, enabled, retry_at=retry_at)
+        if problems and problems != last_reported:
+            print(f"Mail-Import fehlgeschlagen: {problems} Nachricht(en) bleiben für einen neuen Versuch im Postfach.", file=sys.stderr)
+        last_reported = problems
+        tick()
+        if not wait_for_mail(mailbox, 60 if problems else IDLE_RENEW, enabled, tick):
+            return
+
+
+def main():
+    from imapclient import IMAPClient
+
+    os.umask(0o077)
+    data = Path(os.environ.get("TRESOR_DATA", "/opt/tresor/pb_data"))
+    credentials = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "smtp-config"
+    address, password = account(credentials)
+    base = data / "mail-import"
+    base.mkdir(exist_ok=True)
+    address_file = base / "address"
+    if not address_file.exists() or address_file.read_text(encoding="utf-8").strip() != address:
+        temporary_address = base / ".address"
+        temporary_address.write_text(address + "\n", encoding="utf-8")
+        os.replace(temporary_address, address_file)
+    token_file = base / "signal-token"
+    if not token_file.exists():
+        with token_file.open("x", encoding="ascii") as file:
+            file.write(secrets.token_urlsafe(32) + "\n")
+    token = token_file.read_text(encoding="ascii").strip()
+    delay = 5
+
+    def settings():
+        return recipient(fetch_config(token))
+
+    while True:
+        try:
+            choice = settings()
+        except Exception:
+            # PocketBase restarting or answering oddly: try again shortly (the Wachhund notices a long gap).
+            print("Einstellungen des Mail-Imports nicht abrufbar. Neuer Versuch folgt.", file=sys.stderr)
+            time.sleep(WAIT_SLICE)
+            continue
+        if not choice:
+            time.sleep(WAIT_SLICE)
+            delay = 5
+            continue
+        started = time.monotonic()
+        try:
+            with IMAPClient("imap.strato.de", ssl=True, ssl_context=ssl.create_default_context(), timeout=20) as mailbox:
+                mailbox.login(address, password)
+                watch_mailbox(mailbox, base, settings, choice, address, token)
+            delay = 5
+        except Exception:
+            # Never log IMAP or subprocess exception text (potentially containing message data).
+            print("Verbindung zum Mail-Import unterbrochen. Neuer Versuch folgt.", file=sys.stderr)
+            if time.monotonic() - started > 60:
+                delay = 5
+            time.sleep(delay)
+            delay = min(delay * 2, 60)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:
+        # Never pass IMAP or subprocess exception text (potentially containing message data) to the journal.
+        print("Mail-Import fehlgeschlagen. Einstellungen, Verbindung und Speicher prüfen.", file=sys.stderr)
+        sys.exit(1)

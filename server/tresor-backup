@@ -1,0 +1,147 @@
+#!/bin/bash
+# Nightly backup of the Tresor (installed as /usr/local/sbin/tresor-backup, run by tresor-backup.timer).
+# 1. consistent copy of the database + all letter files (checked: every page the database knows is there)
+# 2. locked with age for the public key in vaults.backup_recipient: the server cannot open the box again
+# 3. uploaded to OVH (bucket with Object Lock: nobody can delete it before the retention ends)
+# 4. pb_data/backup-status.json tells the app how the last run went
+# Next to the box goes notfall.json: the copy of the Schlüssel locked with the Notfallcode (already
+# locked, safe in the clear). With it, the Notfallcode alone opens the box (web/tools/restore.ts).
+# Nothing is ever uploaded unlocked (the Notfall-Mappe too travels only inside the box, with the database):
+# without a recipient the script stops.
+set -euo pipefail
+umask 077
+
+DATA=${TRESOR_DATA:-/opt/tresor/pb_data}
+REMOTE=${TRESOR_REMOTE:-ovh:vaulty-backup-example}
+# Shown in the app (Einstellungen → Backup); change them together with REMOTE when moving the backup.
+TARGET_LABEL=${TRESOR_BACKUP_TARGET:-OVH, Frankfurt}
+RETENTION_LABEL=${TRESOR_BACKUP_RETENTION:-30 Tage, in der Zeit nicht löschbar}
+STAMP=$(date -u +%Y-%m-%dT%H%MZ)
+STATE=${TRESOR_STATE:-/var/lib/tresor-backup}
+WORK=""
+
+# Status for the app (pb_hooks/backup.pb.js): result of this run and the last successful one.
+# Holds only times and the two labels above, so it may be readable for PocketBase (user tresor).
+OFF=false  # true: not switched on in the app yet (no failure, nothing to warn about)
+iso() { local s=$1; printf '%s:%s:00Z' "${s:0:13}" "${s:13:2}"; }
+# Written as the PocketBase user: root never writes into pb_data, which that user controls (a link
+# planted there must not make root overwrite another file). New file per run, then renamed.
+STATUS_WRITE='umask 022; t=$(mktemp "$1/.backup-status.XXXXXX") && cat > "$t" && mv -f "$t" "$1/backup-status.json"'
+write_status() {
+  local ok=$1 last=""
+  [ -f "$STATE/last-ok" ] && last=$(iso "$(cut -d' ' -f1 "$STATE/last-ok")")
+  printf '{"ok":%s,"off":%s,"tried":"%s","last_ok":"%s","target":"%s","retention":"%s"}\n' \
+    "$ok" "$OFF" "$(iso "$STAMP")" "$last" "$TARGET_LABEL" "$RETENTION_LABEL" |
+    if [ "$(id -u)" = 0 ]; then
+      setpriv --reuid=tresor --regid=tresor --clear-groups -- sh -c "$STATUS_WRITE" sh "$DATA"
+    else
+      sh -c "$STATUS_WRITE" sh "$DATA"
+    fi
+}
+finish() {
+  local rc=$?
+  rm -rf "$WORK"
+  # A status the app cannot get is a failed run (Prüfrunde 4): the Wachhund then reports it.
+  if [ "$rc" -eq 0 ]; then
+    write_status true || { echo "Backup hochgeladen, aber der Stand für die App ließ sich nicht schreiben." >&2; rc=1; }
+  else
+    write_status false || true   # the run failed anyway; its own reason stays the last line for the Wachhund
+  fi
+  exit "$rc"
+}
+trap finish EXIT
+WORK=$(mktemp -d "${TRESOR_TMP:-/var/tmp}/tresor-backup.XXXXXX")   # TRESOR_TMP: local tests only
+
+DB="$DATA/data.db"
+SNAP="$WORK/tresor/data.db"
+
+# Consistent database copy (works while PocketBase is running), then the letter files.
+# A letter deleted in between would leave the copy incomplete: then take it again (Prüfberichte 03/04).
+# Prints the number of pages the database copy knows but the file copy lacks (0 = complete),
+# or "fehler" when a step failed. Runs in $(...), where "set -e" does not apply: every step is checked.
+# Queries on the copy use sqlite3 -safe (the file comes from the PocketBase user).
+snapshot() {
+  rm -rf "$WORK/tresor" && mkdir "$WORK/tresor" || { echo fehler; return; }
+  # Capture queued mail first: if acknowledged during the snapshot, the later DB copy
+  # contains the imported document. Concurrently removed spool files cause a retry.
+  if [ -d "$DATA/mail-import" ]; then
+    cp -a "$DATA/mail-import" "$WORK/tresor/mail-import" || { echo 1; return; }
+  fi
+  sqlite3 -readonly "$DB" ".backup '$SNAP'" || { echo fehler; return; }
+  [ -s "$SNAP" ] || { echo fehler; return; }
+  [ "$(sqlite3 -safe "$SNAP" 'PRAGMA integrity_check' | tr -d '\r')" = "ok" ] || { echo fehler; return; }
+  # The copy is one self-contained file: no WAL journal needed when it is opened again (Prüfrunde 3, A14).
+  [ "$(sqlite3 -safe "$SNAP" 'PRAGMA journal_mode=DELETE' | tr -d '\r')" = "delete" ] || { echo fehler; return; }
+  if [ -d "$DATA/storage" ]; then
+    cp -a "$DATA/storage" "$WORK/tresor/storage" || { echo 1; return; }   # a letter deleted meanwhile: retry
+  else
+    mkdir "$WORK/tresor/storage" || { echo fehler; return; }
+  fi
+  local col rows id name missing=0
+  # (tr: sqlite3 on Windows ends lines with \r, for local tests)
+  col=$(sqlite3 -safe "$SNAP" "SELECT id FROM _collections WHERE name = 'documents'" | tr -d '\r') && [ -n "$col" ] || { echo fehler; return; }
+  rows=$(sqlite3 -safe "$SNAP" "SELECT d.id, p.value FROM documents d, json_each(d.pages) p" | tr -d '\r') || { echo fehler; return; }
+  while IFS='|' read -r id name; do
+    [ -n "$id" ] || continue
+    [ -s "$WORK/tresor/storage/$col/$id/$name" ] || missing=$((missing + 1))
+  done <<< "$rows"
+  echo "$missing"
+}
+result=""
+for try in 1 2 3; do
+  result=$(snapshot)
+  [ "$result" = "0" ] && break
+  [ "$result" = "fehler" ] && { echo "Kopie der Datenbank oder der Briefe fehlgeschlagen. Nichts hochgeladen." >&2; exit 1; }
+  sleep 5
+done
+[ "$result" = "0" ] || { echo "Backup unvollständig: In der Kopie fehlen Seiten. Nichts hochgeladen." >&2; exit 1; }
+printf 'Tresor-Backup %s\nPocketBase-Datenordner (pb_data) ohne Logs. Wiederherstellen: siehe ENTSCHEIDUNGEN.md, Abschnitt Backup.\n' "$STAMP" > "$WORK/tresor/LIESMICH.txt"
+
+# One person, one Tresor: a second account (a test login, say) would sit readable in this person's backup
+# (Prüfrunde 3, A14). Such a copy is not uploaded.
+[ "$(sqlite3 -readonly -safe "$SNAP" 'SELECT count(*) FROM users' | tr -d '\r')" = "1" ] ||
+  { echo "Die Datenbank enthält mehr oder weniger als ein Konto. Nichts hochgeladen." >&2; exit 1; }
+
+# Recipient and Notfall-Kopie come from the copy itself, so box and notfall.json always belong together.
+RECIPIENTS=$(sqlite3 -readonly -safe "$SNAP" "SELECT backup_recipient FROM vaults WHERE confirmed = 1 AND backup_recipient != ''")
+if [ -z "$RECIPIENTS" ]; then
+  OFF=true
+  echo "Kein Backup-Schlüssel eingetragen (App → Einstellungen → Backup einschalten). Nichts hochgeladen." >&2
+  exit 1
+fi
+printf '%s\n' "$RECIPIENTS" > "$WORK/recipients"
+# One person, one Tresor: with two recipients each could open the other's backup (Prüfbericht 02, Fund 12).
+[ "$(wc -l < "$WORK/recipients")" -eq 1 ] || { echo "Mehr als ein Backup-Schlüssel in der Datenbank. Nichts hochgeladen." >&2; exit 1; }
+while read -r r; do
+  [[ "$r" =~ ^age1[02-9ac-hj-np-z]{58}$ ]] || { echo "Ungültiger Backup-Schlüssel in der Datenbank." >&2; exit 1; }
+done < "$WORK/recipients"
+
+# notfall.json only from fields in exactly the expected form (Prüfrunde 2, A14): account id and the
+# Notfall-Kopie as the app writes it. Anything else stops the backup, so it is noticed.
+# COALESCE: a check that comes out NULL (field missing) counts as bad, never as fine (Prüfrunde 3, A14).
+# kdf too may hold exactly the fields the app writes, with the app's values.
+BAD=$(sqlite3 -readonly -safe "$SNAP" "SELECT count(*) FROM vaults WHERE confirmed = 1 AND backup_recipient != '' AND NOT COALESCE((
+  length(owner) = 15 AND owner NOT GLOB '*[^a-z0-9]*' AND json_valid(emergency) AND json_type(emergency) = 'object'
+  AND (SELECT group_concat(key, ',') FROM (SELECT key FROM json_each(emergency) ORDER BY key)) = 'ct,iv,kdf,v'
+  AND json_type(emergency, '$.kdf') = 'object'
+  AND (SELECT group_concat(key, ',') FROM (SELECT key FROM json_each(emergency, '$.kdf') ORDER BY key)) = 'hash,name,rounds,salt'
+  AND json_extract(emergency, '$.v') = 1 AND json_extract(emergency, '$.kdf.name') = 'PBKDF2'
+  AND json_extract(emergency, '$.kdf.hash') = 'SHA-256' AND json_extract(emergency, '$.kdf.rounds') = 600000
+  AND json_type(emergency, '$.kdf.salt') = 'text' AND json_extract(emergency, '$.kdf.salt') NOT GLOB '*[^A-Za-z0-9_-]*'
+  AND json_type(emergency, '$.iv') = 'text' AND json_type(emergency, '$.ct') = 'text'
+  AND json_extract(emergency, '$.iv') NOT GLOB '*[^A-Za-z0-9_-]*' AND json_extract(emergency, '$.ct') NOT GLOB '*[^A-Za-z0-9_-]*'), 0)" | tr -d '\r')
+[ "$BAD" = "0" ] || { echo "Notfall-Kopie in der Datenbank hat ein unerwartetes Format. Nichts hochgeladen." >&2; exit 1; }
+sqlite3 -readonly -safe -json "$SNAP" "SELECT owner AS user_id, emergency FROM vaults WHERE confirmed = 1 AND backup_recipient != ''" \
+  | sed "1s/^/{\"format\":1,\"created\":\"$STAMP\",\"vaults\":/; \$s/\$/}/" > "$WORK/notfall.json"
+
+tar -C "$WORK" -cf - tresor | age -R "$WORK/recipients" -o "$WORK/tresor.tar.age"
+rm -rf "$WORK/tresor"
+
+rclone copyto --s3-no-check-bucket "$WORK/tresor.tar.age" "$REMOTE/$STAMP/tresor.tar.age"
+rclone copyto --s3-no-check-bucket "$WORK/notfall.json" "$REMOTE/$STAMP/notfall.json"
+# compare contents (checksums), not just sizes
+rclone check --one-way "$WORK" "$REMOTE/$STAMP" --include 'tresor.tar.age' --include 'notfall.json'
+
+mkdir -p "$STATE"
+echo "$STAMP $(stat -c %s "$WORK/tresor.tar.age")" > "$STATE/last-ok"
+echo "Backup $STAMP hochgeladen ($(du -h "$WORK/tresor.tar.age" | cut -f1))."

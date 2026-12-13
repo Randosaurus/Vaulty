@@ -1,0 +1,10 @@
+[Unit]
+Description=Tresor: Erinnerungs-Mails jeden Morgen um 07:00 (nach dem Update-Neustart um 04:00)
+
+[Timer]
+OnCalendar=*-*-* 07:00:00
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

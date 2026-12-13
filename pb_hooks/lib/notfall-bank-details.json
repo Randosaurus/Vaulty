@@ -1,0 +1,4 @@
+{
+  "label": "\\b(?:iban|bic|swift|blz|bban|bankcode)\\b|bankverbindung|bankleitzahl|\\b(?:bank|giro|zahlungs|empfänger|empfaenger|lastschrift)?konto[ .-]*(?:nummer|nr\\b|no\\b)|\\baccount[ .-]*(?:number|no\\b|nr\\b)",
+  "iban": "\\b[A-Z]{2}\\s*\\d{2}(?:[ -]*[A-Z0-9]){11,30}\\b"
+}

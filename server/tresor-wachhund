@@ -1,0 +1,329 @@
+#!/bin/bash
+# Wachhund (installed as /usr/local/sbin/tresor-wachhund, run hourly by tresor-wachhund.timer).
+# Checks the server, mails the owner when something is wrong (only on change, or again after 24 h),
+# and pings healthchecks.io: "ok" when all is fine, "fail" otherwise (only a count, details stay in the mail). If the pings stop (server down,
+# watchdog switched off), healthchecks.io raises the alarm from the outside.
+#   tresor-wachhund            run all checks
+#   tresor-wachhund --accept   after a deploy: remember the current app files as the good state
+#   tresor-wachhund --test     send a test mail
+set -uo pipefail
+umask 077
+
+. /etc/tresor-wachhund.env   # HC_PING_URL
+STATE=/var/lib/tresor-wachhund
+mkdir -p "$STATE"
+
+# Never two runs at once, e.g. a manual start during the timer run (Prüfrunde 2, A14).
+# (flock is missing only in the local Windows test shell.)
+if command -v flock >/dev/null; then
+  exec 9>"$STATE/.lock"
+  flock -n 9 || { echo "Läuft gerade schon, dieser Start endet ohne etwas zu tun." >&2; exit 0; }
+fi
+SITE=https://tresor.example.com
+
+# Mails go to the login address of the one confirmed Tresor, so they follow "Anmeldeadresse ändern".
+# The last known address stays in $STATE/mail-to: alarms still go out when the database is unreadable.
+# On a change both the old and the new address get the notice once.
+known=$(cat "$STATE/mail-to" 2>/dev/null)
+# A database that cannot be read is a problem of its own, never mistaken for "no account" or "import off".
+DB=/opt/tresor/pb_data/data.db
+DB_PROBLEM="Die Datenbank ließ sich nicht lesen (sqlite3 -readonly $DB), einige Prüfungen fielen aus."
+db_unreadable=""
+login=$(sqlite3 -readonly "$DB" \
+  "SELECT u.email FROM users u JOIN vaults v ON v.owner = u.id WHERE v.confirmed = 1" 2>/dev/null) || db_unreadable=1
+login_problem=""
+address_changed=""
+if [ -n "$db_unreadable" ]; then
+  MAIL_TO=$known
+  login_problem="Die Anmeldeadresse ließ sich nicht lesen, weil die Datenbank nicht lesbar war. Diese Mail geht an die zuletzt bekannte Adresse."
+elif [[ "$login" =~ ^[^[:space:]@,\<\>\"]+@[^[:space:]@,\<\>\"]+$ ]]; then   # exactly one address
+  MAIL_TO=$login
+  if [ -n "$known" ] && [ "$known" != "$login" ]; then
+    address_changed="Die Anmeldeadresse wurde geändert (warst du das?):"$'\n'"    vorher: $known"$'\n'"    jetzt:  $login"
+    MAIL_TO="$login, $known"
+  fi
+else
+  MAIL_TO=$known
+  login_problem="Die Anmeldeadresse ließ sich nicht aus der Datenbank lesen (keines oder mehrere eingerichtete Konten). Diese Mail geht an die zuletzt bekannte Adresse."
+fi
+
+# Files that make up the app. Changed by anyone but a deploy = alarm.
+watched() {
+  find /opt/tresor/pocketbase /opt/tresor/pb_hooks /opt/tresor/pb_migrations /opt/tresor/pb_public \
+       /etc/caddy /etc/systemd/system/tresor*.service /etc/systemd/system/tresor*.timer /etc/systemd/system/tresor*.d \
+       /etc/apt/apt.conf.d/52tresor-upgrades /etc/apt/sources.list.d/caddy-stable.list /usr/share/keyrings/caddy-stable-archive-keyring.gpg \
+       /etc/crontab /var/spool/cron/crontabs \
+       /etc/ssh/sshd_config /etc/ssh/sshd_config.d /root/.ssh/authorized_keys /etc/nftables.conf \
+       /etc/pam.d/sshd /usr/local/sbin /etc/msmtprc /etc/tresor-wachhund.env /etc/tresor-smtp.env /root/.config/rclone/rclone.conf \
+       -type f -print0 2>/dev/null | sort -z | xargs -0 sha256sum
+}
+
+mail() { # subject, body
+  # Subject encoded, body as base64 in lines of 76 (CRLF text inside): no line can exceed 998 bytes.
+  {
+    printf 'From: Vaulty-Wachhund <%s>\nTo: %s\nSubject: =?UTF-8?B?%s?=\nMIME-Version: 1.0\nContent-Type: text/plain; charset=utf-8\nContent-Transfer-Encoding: base64\n\n' \
+      "$(sed -n 's/^from //p' /etc/msmtprc)" "$MAIL_TO" "$(printf '%s' "$1" | base64 -w0)"
+    printf '%s\n\n-- \nVaulty-Wachhund auf %s\n' "$2" "$(hostname)" | sed 's/$/\r/' | base64 -w 76
+  } | msmtp -t
+}
+
+ping_hc() { # "" or "/fail", body
+  curl -fsS -m 15 --retry 3 -o /dev/null --data-raw "${2:-}" "$HC_PING_URL$1" || true
+}
+
+# Access rules, fields and indexes of every collection: "<name> <hash>" per line (Prüfrunde 3, A10).
+rules_state() {
+  sqlite3 -readonly "$DB" "SELECT name || ' ' || hex(sha3(type || '|' || fields || '|' || indexes || '|' || COALESCE(listRule, '-') || '|' || COALESCE(viewRule, '-')
+      || '|' || COALESCE(createRule, '-') || '|' || COALESCE(updateRule, '-') || '|' || COALESCE(deleteRule, '-') || '|' || options))
+    FROM _collections ORDER BY name" 2>/dev/null
+}
+
+case "${1:-}" in
+  --accept)
+    # Taken over only when everything could be read; otherwise the old state stays and this says so.
+    manifest=$(watched)
+    rules=$(rules_state) || rules=""
+    if ! grep -q ' /opt/tresor/pocketbase$' <<< "$manifest" || ! grep -q ' /opt/tresor/pb_public/index.html$' <<< "$manifest" \
+       || ! grep -q '^users ' <<< "$rules"; then
+      echo "NICHT übernommen: App-Dateien oder Datenbank-Regeln ließen sich nicht vollständig lesen." >&2
+      exit 1
+    fi
+    printf '%s\n' "$manifest" > "$STATE/manifest"
+    printf '%s\n' "$rules" > "$STATE/rules-state"
+    # stored before full values were compared (no " =voll="): start afresh instead of a puzzling notice
+    grep -q ' =voll=' "$STATE/vault-state" 2>/dev/null || rm -f "$STATE/vault-state"
+    echo "App-Stand gemerkt ($(wc -l < "$STATE/manifest") Dateien, $(wc -l < "$STATE/rules-state") Datenbank-Sammlungen)."
+    exit 0 ;;
+  --test)
+    mail "Vaulty: Test-Mail vom Wachhund" "Wenn du das liest, kommen Alarme an." && echo "Test-Mail verschickt."
+    exit $? ;;
+esac
+
+problems=()
+notify=""
+info=()
+add() { problems+=("- $*"); }
+[ -n "$login_problem" ] && add "$login_problem"
+[ -n "$address_changed" ] && { info+=("$address_changed"); notify=1; }
+# What the owner is told about is remembered (*.next -> file) only after the mail went out: if it
+# fails, the notice comes again next hour. Only in a normal run, so --accept and --test swallow nothing.
+rm -f "$STATE"/*.next
+[ -z "$login_problem" ] && [ "$known" != "$login" ] && echo "$login" > "$STATE/mail-to.next"
+
+# 1. Tresor runs and answers from the outside
+systemctl is-active -q tresor || add "Der Vaulty-Dienst läuft nicht."
+health() { [ "$(curl -s -m 15 -o /dev/null -w '%{http_code}' "$SITE/api/health")" = 200 ]; }
+health || { sleep 20; health; } || add "$SITE antwortet nicht."
+for s in caddy fail2ban nftables; do systemctl is-active -q "$s" || add "Dienst $s läuft nicht."; done
+
+# 2. App unchanged (only deploys change it; they run --accept)
+if [ -f "$STATE/manifest" ]; then
+  diffs=$(diff <(watched) "$STATE/manifest" | grep '^[<>]' | awk '{print $NF}' | sort -u | head -20)
+  [ -n "$diffs" ] && add "App- oder Systemdateien verändert, ohne dass ich etwas aufgespielt habe:"$'\n'"$(sed 's/^/    /' <<< "$diffs")"
+else
+  add "Noch kein gemerkter App-Stand (tresor-wachhund --accept fehlt)."
+fi
+served=$(curl -s -m 15 "$SITE/" | sha256sum | cut -d' ' -f1)
+[ "$served" = "$(sha256sum < /opt/tresor/pb_public/index.html | cut -d' ' -f1)" ] || add "Die Startseite, die $SITE ausliefert, stimmt nicht mit der App auf dem Server überein."
+# ... and every script and style file of the app, also those loaded later (Prüfrunde 2)
+for asset in $(cd /opt/tresor/pb_public && find assets -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.css' \) | sed 's|^|/|' | sort); do
+  got=$(curl -s -m 15 "$SITE$asset" | sha256sum | cut -d' ' -f1)
+  [ "$got" = "$(sha256sum < "/opt/tresor/pb_public$asset" | cut -d' ' -f1)" ] || add "Die Datei $asset, die $SITE ausliefert, stimmt nicht mit der App auf dem Server überein."
+done
+
+# 3. Backup ran in the last 26 hours
+if [ -f /var/lib/tresor-backup/last-ok ]; then
+  age=$(( $(date +%s) - $(stat -c %Y /var/lib/tresor-backup/last-ok) ))
+  [ "$age" -lt $((26 * 3600)) ] || add "Letztes erfolgreiches Backup ist $((age / 3600)) Stunden alt: $(cut -d' ' -f1 /var/lib/tresor-backup/last-ok)."
+else
+  add "Noch nie ein erfolgreiches Backup."
+fi
+if systemctl is-failed -q tresor-backup.service; then
+  # Last line the script (or a tool it ran) wrote in the failed run: our own checks explain
+  # themselves in German, tool errors (rclone, sqlite3) come as they are.
+  inv=$(systemctl show -p InvocationID --value tresor-backup.service)
+  why=""
+  [ -n "$inv" ] && why=$(journalctl -q -u tresor-backup.service "_SYSTEMD_INVOCATION_ID=$inv" SYSLOG_IDENTIFIER=tresor-backup -n 1 -o cat 2>/dev/null | tr -d '\000-\037' | cut -c1-300)
+  add "Das letzte Backup ist fehlgeschlagen. Grund: ${why:-unbekannt}. Ist der Grund unverständlich, Claude Code auf dem Server nachsehen lassen (journalctl -u tresor-backup)."
+fi
+
+# 3b. Erinnerungs-Mails ran in the last 26 hours
+if [ -f /var/lib/tresor-erinnerung/last-ok ]; then
+  age=$(( $(date +%s) - $(stat -c %Y /var/lib/tresor-erinnerung/last-ok) ))
+  [ "$age" -lt $((26 * 3600)) ] || add "Die Erinnerungs-Mails liefen seit $((age / 3600)) Stunden nicht mehr erfolgreich."
+else
+  add "Die Erinnerungs-Mails liefen noch nie erfolgreich."
+fi
+systemctl is-failed -q tresor-erinnerung.service && add "Die Erinnerungs-Mails sind fehlgeschlagen (journalctl -u tresor-erinnerung)."
+
+# 3c. Totmannschalter ran in the last 3 hours (hourly timer)
+if [ -f /var/lib/tresor-totmann/last-ok ]; then
+  age=$(( $(date +%s) - $(stat -c %Y /var/lib/tresor-totmann/last-ok) ))
+  [ "$age" -lt $((3 * 3600)) ] || add "Der Totmannschalter lief seit $((age / 3600)) Stunden nicht mehr erfolgreich."
+else
+  add "Der Totmannschalter lief noch nie erfolgreich."
+fi
+systemctl is-failed -q tresor-totmann.service && add "Der Totmannschalter ist fehlgeschlagen (journalctl -u tresor-totmann)."
+
+# Monitor mail intake only after the owner has enabled it.
+import_on=$(sqlite3 -readonly "$DB" "SELECT count(*) FROM vaults WHERE confirmed = 1 AND mail_recipient != '' AND mail_sender != ''" 2>/dev/null) || db_unreadable=1
+if [ "$import_on" = 1 ]; then
+  last=/opt/tresor/pb_data/mail-import/last-ok
+  if [ ! -f "$last" ] || [ $(( $(date +%s) - $(stat -c %Y "$last") )) -gt 300 ]; then
+    add "Der Mail-Import lief seit mehr als fünf Minuten nicht erfolgreich (journalctl -u tresor-mail)."
+  fi
+  # 3d. Mails from senders that are not allowed stay in the inbox (nothing is deleted automatically).
+  #     A full inbox would turn away the owner's own forwards (Prüfrunde 3, C7). The login goes to curl
+  #     on stdin, never on its command line.
+  inbox=$(
+    user=$(sed -n 's/^user[[:space:]]\+//p' /etc/msmtprc | head -1)
+    pass=$(sed -n 's/^password[[:space:]]\+//p' /etc/msmtprc | head -1)
+    # quoted in msmtprc: msmtp drops the quotes and the backslash in front of an escaped character
+    if [[ $pass == \"*\" ]]; then pass=${pass#\"}; pass=${pass%\"}; pass=$(printf '%s' "$pass" | sed 's/\\\(.\)/\1/g'); fi
+    pass=${pass//\\/\\\\}; pass=${pass//\"/\\\"}   # escaped again for curl's config syntax
+    printf 'user = "%s:%s"\n' "$user" "$pass" |
+      curl -s -m 30 -K - --url "imaps://imap.strato.de/" -X 'STATUS INBOX (MESSAGES)' 2>/dev/null |
+      sed -n 's/.*MESSAGES \([0-9][0-9]*\).*/\1/p' | head -1
+  )
+  if [[ $inbox =~ ^[0-9]+$ ]] && [ "$inbox" -gt 500 ]; then
+    add "Im Posteingang der Tresor-Adresse liegen $inbox Mails (meist von fremden Absendern). Bitte im STRATO-Webmail aufräumen, sonst kommen deine Weiterleitungen irgendwann nicht mehr an."
+  fi
+fi
+
+# 3e. Refused mail (allowed sender, but signature or To field did not fit): tell the owner once.
+#     tresor-mail moved it to the STRATO folder "Vaulty-abgelehnt" and noted "<time> <reason>".
+rejected_log=/opt/tresor/pb_data/mail-import/rejected
+rejected_now=$( [ -f "$rejected_log" ] && wc -l < "$rejected_log" || echo 0)
+rejected_seen=$(cat "$STATE/mail-rejected" 2>/dev/null || echo 0)
+[[ $rejected_seen =~ ^[0-9]+$ ]] && [ "$rejected_seen" -le "$rejected_now" ] || rejected_seen=0
+if [ "$rejected_now" -gt "$rejected_seen" ]; then
+  new=$(tail -n $((rejected_now - rejected_seen)) "$rejected_log")
+  count=$((rejected_now - rejected_seen))
+  hint="Vaulty hat $count Mail(s) von einer erlaubten Absenderadresse nicht übernommen."
+  hint+=$'\n'"Sie liegen im STRATO-Postfach im Ordner „Vaulty-abgelehnt“ (Webmail)."
+  grep -q ' an$' <<< "$new" && hint+=$'\n'"- Die Vaulty-Adresse stand nicht im An-Feld (CC, BCC oder Verteiler). Leite die Mail von Hand an die Vaulty-Adresse weiter und trag sie ins An-Feld ein."
+  grep -q ' groesse$' <<< "$new" && hint+=$'\n'"- Die Mail war größer als 25 MB (zum Beispiel viele Fotos). Schick die Anhänge einzeln oder lege sie in der App direkt ab."
+  grep -q ' signatur$' <<< "$new" && hint+=$'\n'"- Die Absender-Signatur fehlte oder passte nicht (zum Beispiel automatisch umgeleitet oder über einen anderen Mailserver verschickt). Leite die Mail aus deinem Postfach von Hand an die Tresor-Adresse weiter."
+  grep -q ' unlesbar$' <<< "$new" && hint+=$'\n'"- Der Mailkopf ließ sich nicht lesen (beschädigt oder absichtlich verbogen). Wenn die Mail von dir ist, leite sie noch einmal von Hand an die Tresor-Adresse weiter."
+  grep -q ' pruefung$' <<< "$new" && hint+=$'\n'"- Die Absender-Signatur ließ sich einen ganzen Tag lang nicht prüfen (Störung im Internet-Namensdienst DNS). Leite die Mail noch einmal von Hand an die Tresor-Adresse weiter."
+  hint+=$'\n'"Wenn die Mail nicht von dir ist, lösche sie einfach."
+  info+=("$hint")
+  notify=1
+fi
+echo "$rejected_now" > "$STATE/mail-rejected.next"
+
+# 4. Security updates still run (daily) and a needed reboot does not hang around
+last_uu=$(grep -h 'Starting unattended upgrades script' /var/log/unattended-upgrades/unattended-upgrades.log 2>/dev/null | tail -1 | cut -c1-19)
+if [ -z "$last_uu" ] || [ $(( $(date +%s) - $(date -d "$last_uu" +%s) )) -gt $((3 * 86400)) ]; then
+  add "Automatische Sicherheitsupdates liefen seit über 3 Tagen nicht (zuletzt: ${last_uu:-nie})."
+fi
+if [ -f /run/reboot-required ] && [ $(( $(date +%s) - $(stat -c %Y /run/reboot-required) )) -gt $((2 * 86400)) ]; then
+  add "Ein Neustart für Updates steht seit über 2 Tagen aus."
+fi
+
+# 5. Disk, certificate
+use=$(df --output=pcent / | tail -1 | tr -dc 0-9)
+[ "$use" -lt 85 ] || add "Festplatte zu $use % voll."
+end=$(echo | openssl s_client -connect tresor.example.com:443 -servername tresor.example.com 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)
+if [ -z "$end" ] || [ $(( $(date -d "$end" +%s) - $(date +%s) )) -lt $((14 * 86400)) ]; then
+  add "HTTPS-Zertifikat läuft bald ab oder ist nicht lesbar (${end:-unbekannt})."
+fi
+
+# 6. SSH logins since the last run (information, mailed as a digest)
+since=$(cat "$STATE/last-run" 2>/dev/null || echo "-1 hour")
+date '+%Y-%m-%d %H:%M:%S' > "$STATE/last-run.next"
+logins=$(journalctl -u ssh --since "$since" --no-pager -o short-iso 2>/dev/null | grep -E "Accepted (publickey|password|keyboard)"   | sed -E "s/^([^ ]+) .*Accepted ([a-z-]+) for ([^ ]+) from ([^ ]+).*/\4 \3 \2 \1/"   | awk '{k=$1" "$2" "$3; n[k]++; if(!(k in a)) a[k]=substr($4,12,5); b[k]=substr($4,12,5)} END {for(k in n){split(k,p," "); m=(p[3]=="publickey")?"mit Schlüssel":"mit "p[3]; printf "    %dx als %s von %s (%s), %s–%s Uhr\n", n[k], p[2], p[1], m, a[k], b[k]}}')
+[ -n "$logins" ] && notify=1 && info+=("SSH-Anmeldungen seit $since:"$'\n'"$logins")
+
+# 6b. Vault or devices changed (new device, backup switched on, ...): tell the owner once.
+#     Without the Stempel (proof of the Schlüssel) nobody can change these (pb_hooks/stempel.pb.js),
+#     so an unexpected change here means something is badly wrong. Names: one line, plain characters.
+#     Also the Totmannschalter: on/off, who gets the Mappe, test mode (not the Mappe text itself).
+#     Each line: what the mail shows (values shortened) + " =voll=" + a hash over the FULL values, which is
+#     what is compared (Prüfrunde 3, A10): a replacement that only matches the shown start is still noticed.
+vault_state=$(sqlite3 -readonly "$DB" \
+  "SELECT 'Tresor ' || owner || ': bestätigt=' || confirmed || ', Notfall-Kopie ' || substr(hex(sha3(emergency)),1,12) || ', Backup ' || CASE WHEN backup_recipient = '' THEN 'aus' ELSE 'an (' || substr(backup_recipient,1,12) || '…)' END || ', Stempel ' || CASE WHEN proof_hash = '' THEN 'fehlt' ELSE substr(proof_hash,1,8) END
+     || ', KI-Key ' || CASE WHEN COALESCE(ai_key, 'null') IN ('', 'null') THEN 'keiner' ELSE substr(hex(sha3(ai_key)), 1, 12) END
+     || ', Mail-Import ' || CASE WHEN COALESCE(mail_recipient, '') = '' THEN 'aus' ELSE 'an (' || substr(hex(sha3(mail_recipient)), 1, 12) || ')' END
+     || ', Absender ' || substr(hex(sha3(COALESCE(mail_senders, '') || '|' || COALESCE(mail_sender, ''))), 1, 12)
+     || ', Fristerinnerungen ' || CASE WHEN deadline_reminders_paused THEN 'pausiert' ELSE 'an' END     || CASE WHEN json_type(deadline_reminder_recipients) = 'array'
+             THEN ', Frist-Mail-Adressen ' || json_array_length(deadline_reminder_recipients) || ' (' || substr(hex(sha3(deadline_reminder_recipients)), 1, 12) || ')'
+             ELSE '' END
+     || ' =voll=' || hex(sha3(COALESCE(emergency, '') || '|' || confirmed || '|' || COALESCE(backup_recipient, '') || '|' || COALESCE(proof_hash, '')
+          || '|' || COALESCE(ai_key, '') || '|' || COALESCE(mail_recipient, '') || '|' || COALESCE(mail_senders, '') || '|' || COALESCE(mail_sender, '')
+          || '|' || COALESCE(deadline_reminders_paused, '') || '|' || COALESCE(deadline_reminder_recipients, '')))
+     FROM vaults ORDER BY owner;
+   SELECT 'Gerät: ' || substr(replace(replace(name, char(10), ' '), char(13), ' '), 1, 40) || ' (seit ' || substr(created,1,16) || ', ' || substr(hex(sha3(credential_id || '|' || COALESCE(wrap, ''))), 1, 12) || ')'
+     || ' =voll=' || hex(sha3(owner || '|' || COALESCE(name, '') || '|' || credential_id || '|' || COALESCE(prf_salt, '') || '|' || COALESCE(wrap, ''))) FROM devices ORDER BY created;
+   SELECT 'PocketBase-Einstellungen ' || substr(hex(sha3(value)), 1, 12) || ' =voll=' || hex(sha3(value)) FROM _params WHERE id = 'settings';
+   SELECT 'Verwalter-Konto ' || id || ' (' || substr(hex(sha3(email || '|' || password || '|' || tokenKey)), 1, 12) || ')'
+     || ' =voll=' || hex(sha3(email || '|' || password || '|' || tokenKey)) FROM _superusers ORDER BY id;
+   SELECT 'Verwalter-Konten: ' || count(*) FROM _superusers;
+   SELECT 'Konten: ' || count(*) FROM users;
+   SELECT 'Totmannschalter ' || owner || ': ' || CASE WHEN aktiv THEN 'an' ELSE 'aus' END
+     || ', Vertrauenspersonen: ' || COALESCE((SELECT group_concat(replace(replace(json_extract(p.value, '$.mail'), char(10), ' '), char(13), ' '), ', ') FROM json_each(personen) p), '-')
+     || CASE WHEN testmodus AND test_bis > strftime('%Y-%m-%d %H:%M:%fZ', 'now') THEN ', Testmodus an (an ' || replace(replace(test_mail, char(10), ' '), char(13), ' ') || ')' ELSE '' END
+     FROM notfall ORDER BY owner;" 2>/dev/null) || { db_unreadable=1; vault_state=$(cat "$STATE/vault-state" 2>/dev/null); }
+[ -n "$db_unreadable" ] && add "$DB_PROBLEM"
+if [ -f "$STATE/vault-state" ] && [ "$vault_state" != "$(cat "$STATE/vault-state")" ]; then
+  shown() { sed 's/ =voll=.*$//'; }   # (a marker, not a control character: newer sqlite3 rewrites those)
+  vault_changed=$(diff <(shown < "$STATE/vault-state") <(shown <<< "$vault_state") | sed -n 's/^< /    vorher: /p; s/^> /    jetzt:  /p')
+  # same shortened text, different full value: exactly the change a forged look-alike would make
+  [ -n "$vault_changed" ] || vault_changed="    Ein gespeicherter Wert hat sich geändert, obwohl sein Anfang gleich geblieben ist. Das passiert nie von allein."
+  info+=("Vaulty-Einstellungen oder Geräte haben sich geändert (warst du das?):"$'\n'"$vault_changed")
+  notify=1
+fi
+# 6c. Access rules and fields of every collection: they change only with a deploy (--accept).
+if rules=$(rules_state); then
+  if [ ! -f "$STATE/rules-state" ]; then
+    add "Noch kein gemerkter Stand der Datenbank-Regeln (tresor-wachhund --accept fehlt)."
+  elif [ "$rules" != "$(cat "$STATE/rules-state")" ]; then
+    changed=$(diff "$STATE/rules-state" <(echo "$rules") | sed -n 's/^[<>] \([^ ]*\) .*/    \1/p' | sort -u)
+    add "Zugriffsregeln oder Felder der Datenbank verändert, ohne dass ich etwas aufgespielt habe:"$'\n'"$changed"
+  fi
+elif [ -z "$db_unreadable" ]; then
+  db_unreadable=1; add "$DB_PROBLEM"
+fi
+[ -z "$db_unreadable" ] && echo "$vault_state" > "$STATE/vault-state.next"
+
+# 7. Mail works (weekly, Sunday 12:xx): log in to the mail server without sending
+if [ "$(date +%u%H)" = 712 ]; then
+  msmtp --serverinfo >/dev/null 2>&1 || add "Der Wachhund kann sich nicht beim Mailserver anmelden (Passwort geändert?)."
+fi
+
+# --- report ---
+sent=1
+report=""
+[ ${#problems[@]} -gt 0 ] && report+="PROBLEME:"$'\n'"$(printf '%s\n' "${problems[@]}")"$'\n\n'
+[ ${#info[@]} -gt 0 ] && report+="$(printf '%s\n' "${info[@]}")"$'\n'
+
+if [ ${#problems[@]} -gt 0 ]; then
+  key=$(printf '%s\n' "${problems[@]}" | sha256sum | cut -c1-16)
+  last=$(cat "$STATE/last-alarm" 2>/dev/null)
+  if [ "${last%% *}" != "$key" ] || [ $(( $(date +%s) - ${last##* } )) -gt 86400 ] || [ -n "$notify" ]; then
+    if mail "Vaulty: ALARM (${#problems[@]} Problem(e))" "$report"; then
+      echo "$key $(date +%s)" > "$STATE/last-alarm"
+    else
+      sent=0; ping_hc /fail "Mailversand fehlgeschlagen, ${#problems[@]} Problem(e)."
+    fi
+  fi
+  ping_hc /fail "${#problems[@]} Problem(e), Einzelheiten per Mail."
+else
+  if [ -f "$STATE/last-alarm" ]; then
+    if mail "Vaulty: wieder alles in Ordnung" "Die gemeldeten Probleme sind behoben.${report:+$'\n\n'$report}"; then
+      rm -f "$STATE/last-alarm"
+    else
+      sent=0
+    fi
+  elif [ -n "$notify" ]; then
+    mail "Vaulty: Hinweis vom Wachhund" "$report" || { sent=0; ping_hc /fail "Mailversand fehlgeschlagen (Hinweis)."; }
+  fi
+  [ "$sent" = 1 ] && ping_hc "" "ok"
+fi
+# Remember what was told (see *.next above); after a failed mail everything comes again next hour.
+if [ "$sent" = 1 ]; then
+  for f in "$STATE"/*.next; do [ -e "$f" ] && mv -f "$f" "${f%.next}"; done
+else
+  rm -f "$STATE"/*.next
+fi
+printf '%s' "$report"

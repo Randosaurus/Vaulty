@@ -1,0 +1,39 @@
+[Unit]
+Description=Tresor: Totmannschalter (Nachfragen, Notfall-Mappe)
+After=network-online.target tresor.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tresor-totmann
+Nice=10
+# Hardening (Prüfrunde 2, C6): runs as root, but may only write where it keeps its state.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+StateDirectory=tresor-totmann
+StateDirectoryMode=0700
+# SQLite needs to create data.db-shm when PocketBase is idle and has removed it (a read-only
+# folder makes sqlite3 -readonly fail with "unable to open database file"). Reads stay -readonly.
+ReadWritePaths=/opt/tresor/pb_data
+# Root, but only with the powers this script needs (Prüfrunde 3, C6): read the database (owned by tresor) incl. sqlite3's data.db-shm and data.db-wal.
+# CAP_CHOWN (Prüfrunde 4): SQLite hands a -shm/-wal file root creates to the database owner (tresor);
+# without it root keeps the file and PocketBase can no longer open its own database after a restart.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_CHOWN
+AmbientCapabilities=
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

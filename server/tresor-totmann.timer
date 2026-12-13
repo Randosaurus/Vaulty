@@ -1,0 +1,10 @@
+[Unit]
+Description=Tresor: Totmannschalter jede Stunde (im echten Betrieb verschickt er nur 08-20 Uhr)
+
+[Timer]
+OnCalendar=hourly
+AccuracySec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

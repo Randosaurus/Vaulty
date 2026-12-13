@@ -1,0 +1,206 @@
+#!/bin/bash
+# Erinnerungs-Mails (installed as /usr/local/sbin/tresor-erinnerung, run every morning by tresor-erinnerung.timer).
+# - Fristen: up to five settings, defaulting to 14, 3 and 0 days; one digest per recipient per day.
+#   Use the smallest configured offset that is at least the number of days left, so a late filing
+#   or missed run can still get a reminder. Each offset is sent once per letter and deadline.
+# - Tresor-TÜV: once a year on the day the Tresor was set up (sent up to 30 days late if runs were missed).
+# Only title and deadline go into the mail (the server knows nothing else; no codes, no amounts).
+# Fristen use the configured list or the legacy address. The TÜV goes to the current login email.
+# A reminder counts as sent only after msmtp accepted the mail; a failed run makes the unit fail (Wachhund).
+#   tresor-erinnerung           send today's reminders
+#   tresor-erinnerung --probe   show what would be sent today (sends nothing, remembers nothing)
+#   tresor-erinnerung --test    send a test mail to every recipient (remembers nothing)
+# Tests: TRESOR_DB, TRESOR_TODAY (YYYY-MM-DD), TRESOR_STATE override the defaults.
+set -euo pipefail
+umask 077
+
+DB=${TRESOR_DB:-/opt/tresor/pb_data/data.db}
+STATE=${TRESOR_STATE:-/var/lib/tresor-erinnerung}
+TODAY=${TRESOR_TODAY:-$(date +%F)}
+SITE=https://tresor.example.com
+PROBE=
+TEST=
+[ "${1:-}" = --probe ] && PROBE=1
+[ "${1:-}" = --test ] && TEST=1
+[[ $TODAY =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "Datum ungültig: $TODAY" >&2; exit 1; }
+mkdir -p "$STATE"
+
+# Never two runs at once, e.g. a manual start during the timer run (Prüfrunde 2, A14).
+# (flock is missing only in the local Windows test shell.)
+if command -v flock >/dev/null; then
+  exec 9>"$STATE/.lock"
+  flock -n 9 || { echo "Läuft gerade schon, dieser Start endet ohne etwas zu tun." >&2; exit 0; }
+fi
+touch "$STATE/sent"   # lines: "doc <id> <deadline> <stage> [recipient hash]" and "tuev <owner> <year>"
+
+WEEKDAY=(So Mo Di Mi Do Fr Sa)
+day_sec() { date -u -d "$1" +%s; }
+days_until() { echo $(( ($(day_sec "$1") - $(day_sec "$TODAY")) / 86400 )); }
+show_day() { echo "${WEEKDAY[$(date -u -d "$1" +%w)]}, $(date -u -d "$1" +%d.%m.%Y)"; }
+sent() { grep -qxF "$1" "$STATE/sent"; }
+mail_ok() { [[ $1 =~ ^[^@[:space:][:cntrl:]]+@[^@[:space:][:cntrl:]]+\.[^@[:space:][:cntrl:]]+$ ]]; }
+subject() { printf '=?UTF-8?B?%s?=' "$(printf '%s' "$1" | base64 -w0)"; }
+
+# Queries run before the loops, so a database error stops the run instead of silently sending nothing.
+q() { sqlite3 -readonly -noheader -separator $'\t' "$DB" "$1" | tr -d '\r'; }   # (\r: sqlite3 on Windows, for local tests)
+# Recipient per owner (no field may be empty: empty fields collapse with a tab separator)
+LOGIN_RECIPIENT="COALESCE(NULLIF(u.email, ''), '-')"
+# Deadline mails only go to the saved recipients; no list = nobody.
+DEADLINE_RECIPIENTS="CASE WHEN json_type(v.deadline_reminder_recipients) = 'array'
+                         THEN v.deadline_reminder_recipients ELSE json_array() END"
+DEADLINE_DAYS="COALESCE(NULLIF(v.deadline_reminder_days, 'null'), '[14,3,0]')"
+
+declare -A to fristen tuev keys
+routes=()
+canonical() {
+  local address=${1,,}
+  printf '%s' "${address/%@googlemail.com/@gmail.com}"
+}
+recipient_hash() {
+  local sum
+  sum=$(canonical "$1" | sha256sum)
+  printf '%s' "${sum%% *}"
+}
+add_route() {
+  local exact
+  route=$1-$2
+  # A delivery history key can match even when the envelope addresses differ.
+  if [ "${to[$route]:-$3}" != "$3" ]; then
+    exact=$(printf '%s' "$3" | sha256sum)
+    route=$1-exact${exact%% *}
+  fi
+  if [ -z "${to[$route]+x}" ]; then
+    routes+=("$route")
+    to[$route]=$3
+    fristen[$route]=""
+    tuev[$route]=""
+    keys[$route]=""
+  fi
+}
+
+# ---- Fristen ----
+rows=$(q "WITH due AS (
+            SELECT d.owner, d.id, substr(d.deadline, 1, 10) AS day, d.title,
+                   CAST(julianday(substr(d.deadline, 1, 10)) - julianday('$TODAY') AS INTEGER) AS days_left
+            FROM documents d
+            WHERE COALESCE(d.trashed, '') = '' AND substr(d.deadline, 1, 10) >= '$TODAY'
+          ), notices AS (
+            SELECT due.*, (SELECT CAST(min(timing.value) AS INTEGER) FROM json_each($DEADLINE_DAYS) timing
+                           WHERE timing.type IN ('integer', 'real') AND timing.value >= days_left) AS stage,
+                   $DEADLINE_RECIPIENTS AS recipients
+            FROM due JOIN vaults v ON v.owner = due.owner
+            WHERE v.confirmed = 1 AND COALESCE(v.deadline_reminders_paused, 0) = 0
+          )
+          SELECT n.owner, entry.value, n.id, n.day, n.days_left, n.stage,
+                 substr(COALESCE(NULLIF(trim(replace(replace(replace(n.title, char(9), ' '), char(10), ' '), char(13), ' ')), ''), '(ohne Titel)'), 1, 100)
+          FROM notices n CROSS JOIN json_each(n.recipients) entry
+          WHERE n.stage IS NOT NULL AND entry.type = 'text' AND entry.value != ''
+          ORDER BY n.owner, n.day, n.title, entry.key")
+while IFS=$'\t' read -r owner addr id day left stage title; do
+  [ -n "$owner" ] || continue
+  if [ "$left" -eq 0 ]; then when="heute"
+  elif [ "$left" -eq 1 ]; then when="morgen"
+  else when="in $left Tagen"
+  fi
+  hash=$(recipient_hash "$addr")
+  key="doc $id $day $stage $hash"
+  sent "$key" && continue
+  # Markers from before several recipients existed (no address in them): that stage already went out.
+  sent "doc $id $day $stage" && continue
+  add_route "$owner" "$hash" "$addr"
+  title=${title//[[:cntrl:]]/ }
+  fristen[$route]+="- ${title}: $when ($(show_day "$day"))"$'\n'
+  keys[$route]+="$key"$'\n'
+done <<< "$rows"
+
+# ---- Tresor-TÜV (yearly, on the day the Tresor was set up) ----
+year=${TODAY:0:4}
+rows=$(q "SELECT v.owner, $LOGIN_RECIPIENT, date(substr(v.created, 1, 19), 'localtime')
+          FROM vaults v JOIN users u ON u.id = v.owner WHERE v.confirmed = 1 ORDER BY v.owner")
+while IFS=$'\t' read -r owner addr setup; do
+  [ -n "$owner" ] || continue
+  for y in $((year - 1)) "$year"; do
+    [ "$y" -gt "${setup:0:4}" ] || continue
+    due=$(date -u -d "$setup +$((y - ${setup:0:4})) years" +%F)   # 29.02. -> 01.03.
+    late=$(( 0 - $(days_until "$due") ))
+    [ "$late" -ge 0 ] && [ "$late" -le 30 ] || continue
+    key="tuev $owner $y"
+    sent "$key" && continue
+    hash=$(recipient_hash "$addr")
+    add_route "$owner" "$hash" "$addr"
+    tuev[$route]="Einmal im Jahr: Vaulty-TÜV (eingerichtet am $(show_day "$setup"))
+- Notfallcode zur Probe eingeben (App: Einstellungen, Notfallcode prüfen).
+- Einmal aus dem Backup wiederherstellen und einen Brief öffnen.
+- Prüfen, ob Server, Domain und Backup-Speicher im Voraus bezahlt sind.
+- Totmannschalter im Testmodus durchspielen (App: Notfallmappe, Testmodus; danach 5 Stunden Vaulty nicht öffnen).
+"
+    keys[$route]+="$key"$'\n'
+  done
+done <<< "$rows"
+
+# ---- test: one mail per recipient instead of the due ones, so the real way out is checked once ----
+if [ -n "$TEST" ]; then
+  routes=()
+  unset to fristen tuev keys
+  declare -A to fristen tuev keys
+  rows=$(q "SELECT v.owner, $LOGIN_RECIPIENT FROM vaults v JOIN users u ON u.id = v.owner WHERE v.confirmed = 1
+            UNION
+            SELECT v.owner, entry.value FROM vaults v JOIN users u ON u.id = v.owner
+            CROSS JOIN json_each($DEADLINE_RECIPIENTS) entry
+            WHERE v.confirmed = 1 AND entry.type = 'text' AND entry.value != '' ORDER BY 1")
+  while IFS=$'\t' read -r owner addr; do
+    [ -n "$owner" ] || continue
+    hash=$(recipient_hash "$addr")
+    add_route "$owner" "$hash" "$addr"
+    fristen[$route]="- Beispielbrief: in 14 Tagen ($(show_day "$(date -u -d "$TODAY +14 days" +%F)"))"$'\n'
+  done <<< "$rows"
+fi
+
+# ---- send ----
+from=$( { [ -r /etc/msmtprc ] && sed -n 's/^from //p' /etc/msmtprc | head -1; } || true)
+failed=0
+for route in "${routes[@]}"; do
+  addr=${to[$route]}
+  owner=${route%-*}
+  if [ -n "${fristen[$route]}" ] && [ -n "${tuev[$route]}" ]; then subj="Vaulty: Fristen und Vaulty-TÜV"
+  elif [ -n "${fristen[$route]}" ]; then subj="Vaulty: Erinnerung an Fristen"
+  else subj="Vaulty: Zeit für den Vaulty-TÜV"
+  fi
+  [ -n "$TEST" ] && subj="Vaulty: Test der Erinnerungs-Mails"
+  body=""
+  [ -n "${fristen[$route]}" ] && body+="Diese Fristen stehen in Vaulty an:"$'\n\n'"${fristen[$route]}"$'\n'
+  [ -n "${tuev[$route]}" ] && body+="${tuev[$route]}"$'\n'
+  body+="Zu Vaulty: $SITE"
+  if [ -n "$PROBE" ]; then
+    printf '===== an %s: %s =====\n%s\n\n' "$addr" "$subj" "$body"
+    continue
+  fi
+  if ! mail_ok "$addr"; then
+    echo "Tresor $owner: keine gültige Mail-Adresse für Erinnerungen." >&2
+    failed=1
+    continue
+  fi
+  # Body as base64 in lines of 76 (CRLF text inside): no line can exceed the 998-byte limit.
+  if { printf 'From: Vaulty <%s>\nTo: %s\nSubject: %s\nMIME-Version: 1.0\nContent-Type: text/plain; charset=utf-8\nContent-Transfer-Encoding: base64\n\n' \
+         "$from" "$addr" "$(subject "$subj")"
+       printf '%s\n\n-- \nErinnerung von Vaulty. Wohin diese Mails gehen, stellst du in der App unter Einstellungen ein.\n' "$body" \
+         | sed 's/$/\r/' | base64 -w 76
+     } | msmtp -- "$addr"; then
+    printf '%s' "${keys[$route]}" >> "$STATE/sent"
+  else
+    echo "Tresor $owner: Mail an die Erinnerungs-Adresse ging nicht raus." >&2
+    failed=1
+  fi
+done
+[ -n "$TEST" ] && exit "$failed"
+if [ -n "$PROBE" ]; then
+  [ ${#routes[@]} -gt 0 ] || echo "Heute ($TODAY) ist nichts fällig."
+  exit 0
+fi
+
+# Forget what can no longer come back: deadlines in the past, TÜV years before last year.
+awk -v today="$TODAY" -v year="$year" '($1 == "doc" && $3 >= today) || ($1 == "tuev" && $3 >= year - 1)' "$STATE/sent" > "$STATE/sent.neu"
+mv "$STATE/sent.neu" "$STATE/sent"
+
+[ "$failed" -eq 0 ] || exit 1
+date '+%F %T' > "$STATE/last-ok"

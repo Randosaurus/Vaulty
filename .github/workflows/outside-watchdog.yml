@@ -1,0 +1,74 @@
+# Outside watchdog: once a day, load the live app from the server and compare it byte for byte with the
+# built app in this repository (pb_public), and the security headers with pb_hooks/security.pb.js.
+# It notices a changed app even if someone with full control of the server has switched off the
+# watchdog there. If anything differs or the server does not answer, the run fails and GitHub sends
+# an email. It only runs where the repository variable VAULTY_SITE is set (e.g. https://vault.example.com),
+# so in a copy without it nothing happens.
+#
+# Rule when deploying: commit and push the new pb_public before (or right when) it goes to the server,
+# otherwise the next run reports the difference.
+
+name: Outside watchdog
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: vars.VAULTY_SITE != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SITE: ${{ vars.VAULTY_SITE }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Compare the app files
+        run: |
+          set -u
+          site="${SITE%/}"
+          live="$(mktemp)"
+          fail=0
+          count=0
+          while IFS= read -r file; do
+            rel="${file#pb_public/}"
+            url="$site/$rel"
+            [ "$rel" = "index.html" ] && url="$site/"
+            count=$((count + 1))
+            if ! curl -fsS --compressed --max-time 30 -o "$live" "$url"; then
+              echo "::error::Not reachable or missing: /$rel"
+              fail=1
+            elif ! cmp -s "$file" "$live"; then
+              echo "::error::Different on the server: /$rel"
+              fail=1
+            fi
+          done < <(git ls-files pb_public)
+          echo "Checked $count files."
+          exit $fail
+
+      - name: Compare the security headers
+        run: |
+          set -u
+          site="${SITE%/}"
+          curl -fsS --max-time 30 -D headers.txt -o /dev/null "$site/"
+          expected="$(node -e '
+            const src = require("fs").readFileSync("pb_hooks/security.pb.js", "utf8");
+            const m = src.match(/"Content-Security-Policy",\s*\[([\s\S]*?)\]\.join\("; "\)/);
+            if (!m) { console.error("CSP not found in pb_hooks/security.pb.js"); process.exit(1); }
+            const parts = [...m[1].replace(/^\s*\/\/.*$/gm, "").matchAll(/"([^"]*)"/g)].map((x) => x[1]);
+            console.log(parts.join("; "));
+          ')"
+          actual="$(tr -d '\r' < headers.txt | sed -n 's/^[Cc]ontent-[Ss]ecurity-[Pp]olicy: //p')"
+          fail=0
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::Content-Security-Policy differs. Expected: $expected / Live: $actual"
+            fail=1
+          fi
+          tr -d '\r' < headers.txt | grep -qi '^x-content-type-options: nosniff$' || { echo "::error::X-Content-Type-Options missing"; fail=1; }
+          tr -d '\r' < headers.txt | grep -qi '^x-frame-options: deny$' || { echo "::error::X-Frame-Options missing"; fail=1; }
+          exit $fail

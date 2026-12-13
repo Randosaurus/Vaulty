@@ -1,0 +1,38 @@
+[Unit]
+Description=Tresor: nächtliches Backup zu OVH
+After=network-online.target tresor.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tresor-backup
+Nice=10
+IOSchedulingClass=idle
+# Hardening (Prüfrunde 2, C6). PrivateTmp: the unlocked working copy in /var/tmp lives in a
+# private folder that systemd removes after every run, also after a crash.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+StateDirectory=tresor-backup
+StateDirectoryMode=0700
+ReadWritePaths=/opt/tresor/pb_data
+# Root, but only with the powers this script needs (Prüfrunde 3, C6): read pb_data (owned by tresor), sqlite3's data.db-shm, cp -a keeps owners and modes.
+# CAP_SETUID/CAP_SETGID (Prüfrunde 4): backup-status.json is written as tresor (setpriv).
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_CHOWN CAP_FOWNER CAP_SETUID CAP_SETGID
+AmbientCapabilities=
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

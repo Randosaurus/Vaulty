@@ -1,0 +1,57 @@
+# Tresor: HTTPS-Vorbau vor PocketBase (127.0.0.1:8090)
+{
+	# Keine Laufzeit-Verwaltung: sonst koennte jeder Prozess auf dem Server (auch PocketBase) Caddy
+	# umbauen (Pruefbericht 02, Fund 7). Aenderungen an dieser Datei: systemctl restart caddy (reload geht nicht).
+	admin off
+}
+
+tresor.example.com {
+	# Verwaltung nur ueber SSH-Tunnel, nie aus dem Internet.
+	# Achtung Caddy: verschiedene Pruefarten in EINEM Block bedeuten UND, darum getrennte Bloecke.
+	@verwaltung path /_ /_/* /api/collections/_superusers /api/collections/_superusers/* /api/settings /api/settings/* /api/backups /api/backups/* /api/logs /api/logs/* /api/crons /api/crons/* /api/collections /api/collections/import
+	# Sammlungen anlegen, aendern, leeren
+	@sammlungen path_regexp ^/api/collections/[^/]+/?(truncate)?$
+	# Ersteinrichtung nur ueber SSH-Tunnel (sonst koennte jemand das erste Konto vor mir anlegen)
+	@setup {
+		method POST
+		path /api/tresor/setup /api/tresor/setup/*
+	}
+
+	# Nur die API-Wege, die die App wirklich braucht; alles andere unter /api gibt es von außen nicht.
+	# (Angriffstest 03.12.2026: der Superuser-Login war über die Sammlungs-ID statt den Namen erreichbar.)
+	@api_fremd {
+		path /api/*
+		not path_regexp ^/api/(health|realtime|tresor/(setup|reader-spec|csp-report|notfall|lebenszeichen|backup|mail(/[a-z0-9]{15})?|freigabe(/[a-z0-9]{15})?)|collections/(users|vaults|devices|documents)/(records(/[a-z0-9]{15})?|auth-with-password|auth-refresh)|collections/users/(request-password-reset|confirm-password-reset|request-email-change|confirm-email-change)|files/token|files/(documents|pbc_3332084752)/[a-z0-9]{15}/[^/]+)$
+	}
+
+	# Kodierter "/" oder "\" im Pfad: Caddy prueft dekodiert, PocketBase leitet kodiert weiter (Pruefbericht 02, Fund 6).
+	@kodiert expression {http.request.uri}.matches("(?i)^[^?]*%(2f|5c)")
+	respond @kodiert 400
+
+	respond @api_fremd 404
+	respond @verwaltung 404
+	respond @sammlungen 404
+	respond @setup 404
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Frame-Options "DENY"
+		Permissions-Policy "geolocation=(), microphone=(), payment=(), usb=()"
+		-Server
+		# reverse_proxy names itself in "Via: 1.1 Caddy" (Prüfrunde 3, A14); deletions apply when the answer goes out
+		-Via
+	}
+
+	# Jede Anfrage von aussen ist markiert: PocketBase lehnt damit Verwalter-Anfragen ab, die Verwaltung geht nur
+	# ueber den SSH-Tunnel (pb_hooks/security.pb.js, Pruefrunde 5). Caddy setzt den Wert, ein mitgeschickter wird ersetzt.
+	reverse_proxy 127.0.0.1:8090 {
+		header_up X-Tresor-Extern 1
+	}
+}
+
+# Hauptdomain und alles andere: nichts zu sehen
+http:// {
+	respond 404
+}

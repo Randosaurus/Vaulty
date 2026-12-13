@@ -1,0 +1,44 @@
+[Unit]
+Description=Tresor: verschlüsselter Mail-Import
+Wants=network-online.target
+After=network-online.target tresor.service
+
+[Service]
+Type=simple
+User=tresor
+Group=tresor
+LoadCredential=smtp-config:/etc/msmtprc
+# Its folder is created first, also on a fresh server (Prüfrunde 4). "+": this one step runs as root.
+# systemd still sets up the sandbox for it, so ReadWritePaths below starts with "-" (skipped while the
+# folder is missing); the main program gets its own sandbox afterwards, with the folder (tested 07.12.).
+ExecStartPre=+/usr/bin/install -d -o tresor -g tresor -m 0700 /opt/tresor/pb_data/mail-import
+ExecStart=/usr/local/sbin/tresor-mail
+UMask=0077
+# Handles mail from the internet (Prüfrunde 2, C6): it never opens the database, PocketBase hands it
+# its settings over a local-only address (Prüfrunde 3, C1). So it may write in mail-import only.
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=-/opt/tresor/pb_data/mail-import
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+CapabilityBoundingSet=
+AmbientCapabilities=
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=10s
+
+[Install]
+WantedBy=multi-user.target
