@@ -15,7 +15,7 @@ const MAIL =/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.
 const CTRL_LINE = /[\x00-\x1f\x7f]/; // one-line fields: no control characters at all
 // Invisible characters that break or turn lines in the recipient's mail program (C1 controls such as
 // U+0085, U+2028/2029, direction marks): taken out of one-line fields (Prüfrunde 3, A14).
-const INVISIBLE = /[\u0080-\u009f  ​-‏‪-‮⁠-⁩﻿]/g;
+const INVISIBLE = /[\u0080-\u009f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
 const CTRL_TEXT = /[\x00-\x08\x0b-\x1f\x7f]/; // texts: line breaks and tabs are fine
 const entries = require("./notfall-entries.js");
 const { isWrap } = require("./stempel.js");

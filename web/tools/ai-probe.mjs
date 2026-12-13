@@ -194,7 +194,7 @@ for (const file of files) {
   }
   if (dry) continue;
 
-  const cell = (v) => String(v ?? "").replace(/\|/g, "\\|").replace(/\n/g, " ");
+  const cell = (v) => String(v ?? "").replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\n/g, " ");
   const line = (label, pick) => `| ${label} | ${rows.map((r) => cell(r.error ? (label === "Fehler" ? r.error : "") : pick(r))).join(" | ")} |`;
   report.push(`| | ${rows.map((r) => r.model).join(" | ")} |`, `|---|${rows.map(() => "---").join("|")}|`);
   report.push(
