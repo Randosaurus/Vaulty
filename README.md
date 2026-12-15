@@ -2,7 +2,7 @@
 
 A private online vault for important letters and documents, on a small server of your own.
 
-You photograph or scan a letter, upload a PDF or forward an email. An AI reads out the important details (sender, deadlines, contract and customer numbers, codes) and files the letter in the right folder. After that you find everything through the search or by asking in plain sentences, and Vaulty reminds you of deadlines by email. Letters are locked on your own devices before they are uploaded: the server only sees titles and deadlines.
+You photograph or scan a letter, upload a PDF or forward an email. An AI reads out the important details (sender, deadlines, contract and customer numbers, codes) and files the letter in the right folder. After that you find everything through the search or by asking in plain sentences, and Vaulty reminds you of deadlines by email. Strictly confidential letters, such as one with a PIN, can be redacted first: you black out the secret spots, and the AI only sees the blacked-out copy. Letters are locked on your own devices before they are uploaded: the server only sees titles and deadlines.
 
 ![Vaulty start page](Docs/pics/pc-home-dark.png)
 
@@ -21,7 +21,7 @@ The AI reads the blueprint (`Docs/BLUEPRINT.md`), asks you a few questions and t
 
 **What you need:** a computer (Windows, Mac or Linux), a small server, a domain with a mailbox, backup storage and an API key for the AI that reads the letters. Altogether a few euros a month; the blueprint lists the services.
 
-**Language:** the app itself is in German. The AI can translate it during the setup (interview question 4).
+**Language:** the app itself is in German. The AI can translate it during the setup (interview question 14).
 
 ## License
 

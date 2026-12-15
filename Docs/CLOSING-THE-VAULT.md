@@ -1,8 +1,8 @@
-<!-- For the AI: replace every <placeholder> at the end of the setup (Blueprint Part 5 E) and remove whatever was deselected in questions 9 to 13. Then delete this line. -->
+<!-- For the AI: replace every <placeholder> at the end of the setup (Blueprint Part 5 E) and remove whatever was deselected in questions 4 to 8. Then delete this line. -->
 
 # Dissolving the vault
 
-Guide for the case that the vault is to go for good. There is deliberately no self-destruct button (reasons in `Docs/BLUEPRINT.md`, question 14).
+Guide for the case that the vault is to go for good. There is deliberately no self-destruct button (reasons in `Docs/BLUEPRINT.md`, question 9).
 
 ## Make it unreadable at once (emergency)
 

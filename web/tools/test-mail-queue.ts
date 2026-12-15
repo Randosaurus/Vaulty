@@ -31,7 +31,7 @@ const part = (mime: string, name: string, bytes: Uint8Array) =>
 async function mail(subject: string): Promise<Uint8Array> {
   const related = [
     "--XYZ", 'Content-Type: multipart/related; boundary="REL"', "",
-    "--REL", "Content-Type: text/html; charset=utf-8", "", '<p>Gesendet von meinem iPhone</p><img src="cid:logo1">',
+    "--REL", "Content-Type: text/html; charset=utf-8", "", '<p>Ihr Zugangscode lautet 4711 2233.</p><p>Gesendet von meinem iPhone</p><img src="cid:logo1">',
     "--REL", 'Content-Type: image/png; name="logo.png"', 'Content-Disposition: inline; filename="logo.png"',
     "Content-Transfer-Encoding: base64", "Content-ID: <logo1>", "", b64(PNG), "--REL--",
   ].join("\r\n");

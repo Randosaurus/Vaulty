@@ -283,7 +283,50 @@ check("Brief mit unverschlossener Seite: abgelehnt", r.status === 400, String(r.
 r = await api("POST", "/api/collections/documents/records", { token, form: form(base, [["pages", page, "x.js"]]), headers: S(stamp) });
 check("Brief mit Seite x.js: abgelehnt", r.status === 400, String(r.status));
 r = await api("POST", "/api/collections/documents/records", { token, form: form({ ...base, ai_status: "done" }, [["pages", page, "seite1.bin"]]), headers: S(stamp) });
+check("Brief gleich als gelesen: abgelehnt", r.status === 400, String(r.status));
+r = await api("POST", "/api/collections/documents/records", { token, form: form({ ...base, ai_status: "processing" }, [["pages", page, "seite1.bin"]]), headers: S(stamp) });
+check("Brief gleich beim Lesen: abgelehnt", r.status === 400, String(r.status));
+r = await api("POST", "/api/collections/documents/records", { token, form: form({ ...base, ai_error: "netz" }, [["pages", page, "seite1.bin"]]), headers: S(stamp) });
 check("Brief mit fremdem Feld: abgelehnt", r.status === 400, String(r.status));
+
+// Schwärzen (NEXTSTEPS 1): a letter that waits for its black boxes from its first moment
+const V0 = (rec: any) => ({ "X-Tresor-Stand": rec.updated });
+const waitId = "wartetbrief" + String(Date.now()).slice(-4);
+r = await api("POST", "/api/collections/documents/records", { token, form: form({ ...base, id: waitId, ai_status: "waiting" }, [["pages", page, "seite1.bin"]]), headers: S(stamp) });
+check("Brief wartet aufs Schwärzen", r.status === 200 && r.data.ai_status === "waiting", JSON.stringify(r.data));
+let waiting = r.data;
+for (const next of ["processing", "done", "error"]) {
+  r = await api("PATCH", `/api/collections/documents/records/${waitId}`, { token, json: { ai_status: next }, headers: { ...S(stamp), ...V0(waiting) } });
+  check(`  wartender Brief direkt auf ${next}: abgelehnt`, r.status === 400, String(r.status));
+}
+r = await api("PATCH", `/api/collections/documents/records/${waitId}`, { token, json: { title: "markiert", meta: JSON.parse(base.meta) }, headers: { ...S(stamp), ...V0(waiting) } });
+check("  wartender Brief: Angaben ändern", r.status === 200 && r.data.ai_status === "waiting", JSON.stringify(r.data));
+waiting = r.data;
+r = await api("PATCH", `/api/collections/documents/records/${waitId}`, { token, json: { ai_status: "pending" }, headers: { ...S(stamp), ...V0(waiting) } });
+check("  wartender Brief freigeben (ungelesen)", r.status === 200 && r.data.ai_status === "pending", JSON.stringify(r.data));
+waiting = r.data;
+r = await api("PATCH", `/api/collections/documents/records/${waitId}`, { token, json: { ai_status: "waiting" }, headers: { ...S(stamp), ...V0(waiting) } });
+check("  Brief wieder auf warten", r.status === 200 && r.data.ai_status === "waiting", JSON.stringify(r.data));
+r = await api("POST", "/api/collections/documents/records", { token, form: form({ ...base, id: "wartetbriefx" + String(Date.now()).slice(-3), ai_status: "wartet" }, [["pages", page, "seite1.bin"]]), headers: S(stamp) });
+check("Brief mit unbekanntem Zustand: abgelehnt", r.status === 400, String(r.status));
+// The mark "streng vertraulich" on the server: such a letter waits whenever parts of it may lack black boxes
+const confId = "vertraulichb" + String(Date.now()).slice(-3);
+r = await api("POST", "/api/collections/documents/records", { token, form: form({ ...base, id: confId, confidential: "true" }, [["pages", page, "seite1.bin"]]), headers: S(stamp) });
+check("Vertraulicher Brief wartet von Anfang an", r.status === 200 && r.data.ai_status === "waiting" && r.data.confidential === true, JSON.stringify(r.data));
+let conf = r.data;
+r = await api("PATCH", `/api/collections/documents/records/${confId}`, { token, json: { ai_status: "pending" }, headers: { ...S(stamp), ...V0(conf) } });
+check("  freigeben (ungelesen)", r.status === 200 && r.data.ai_status === "pending", JSON.stringify(r.data));
+conf = r.data;
+r = await api("PATCH", `/api/collections/documents/records/${confId}`, { token, json: { title: "anders" }, headers: { ...S(stamp), ...V0(conf) } });
+check("  Titel ändern: bleibt ungelesen", r.status === 200 && r.data.ai_status === "pending", JSON.stringify(r.data));
+conf = r.data;
+r = await api("PATCH", `/api/collections/documents/records/${confId}`, { token, form: form({ ai_status: "pending" }, [["pages+", page, "seite2.bin"]]), headers: { ...S(stamp), ...V0(conf) } });
+check("  Seite anhängen (auch wenn das Gerät nichts davon weiß): wartet wieder", r.status === 200 && r.data.ai_status === "waiting" && r.data.pages?.length === 2, JSON.stringify(r.data));
+const laterId = "spaetervertr" + String(Date.now()).slice(-3);
+r = await api("POST", "/api/collections/documents/records", { token, form: form({ ...base, id: laterId }, [["pages", page, "seite1.bin"]]), headers: S(stamp) });
+r = await api("PATCH", `/api/collections/documents/records/${laterId}`, { token, json: { ai_status: "done" }, headers: { ...S(stamp), ...V0(r.data) } });
+r = await api("PATCH", `/api/collections/documents/records/${laterId}`, { token, json: { confidential: true, ai_status: "done" }, headers: { ...S(stamp), ...V0(r.data) } });
+check("Gelesenen Brief als vertraulich markieren: wartet", r.status === 200 && r.data.ai_status === "waiting" && r.data.confidential === true, JSON.stringify(r.data));
 r = await api("POST", "/api/collections/documents/records", { token, form: form(base, [["pages", page, "seite1.bin"]]), headers: S(stamp) });
 check("Brief mit Stempel", r.status === 200, JSON.stringify(r.data));
 let rec = r.data;
@@ -501,6 +544,15 @@ check("Backup-Stand mit Stempel: nur die bekannten Felder", r.status === 200 && 
   check("Stichwort verschlossen mit Stempel", r.status === 200 && r.data.mail_split?.ct === wrap.ct, JSON.stringify(r.data).slice(0, 200));
   r = await api("PATCH", `/api/collections/vaults/records/${vaultId}`, { token, json: { mail_split: null }, headers: S(stamp) });
   check("Stichwort löschen mit Stempel", r.status === 200 && !r.data.mail_split, String(r.status));
+  // Stichwort for confidential mails (Schwärzen, Schritt 5): the same rules.
+  r = await api("PATCH", `/api/collections/vaults/records/${vaultId}`, { token, json: { mail_secret: wrap } });
+  check("Geheim-Stichwort ohne Stempel: abgelehnt", r.status === 403, String(r.status));
+  r = await api("PATCH", `/api/collections/vaults/records/${vaultId}`, { token, json: { mail_secret: "GEHEIM" }, headers: S(stamp) });
+  check("Geheim-Stichwort unverschlossen: abgelehnt", r.status === 400, String(r.status));
+  r = await api("PATCH", `/api/collections/vaults/records/${vaultId}`, { token, json: { mail_secret: wrap }, headers: S(stamp) });
+  check("Geheim-Stichwort verschlossen mit Stempel", r.status === 200 && r.data.mail_secret?.ct === wrap.ct, JSON.stringify(r.data).slice(0, 200));
+  r = await api("PATCH", `/api/collections/vaults/records/${vaultId}`, { token, json: { mail_secret: null }, headers: S(stamp) });
+  check("Geheim-Stichwort löschen mit Stempel", r.status === 200 && !r.data.mail_secret, String(r.status));
   r = await api("PATCH", `/api/collections/vaults/records/${vaultId}`, { token, json: { own_folders: wrap }, headers: { ...S(stamp), "X-Tresor-Stand": before } });
   check("Eigene Ordner aus altem Stand (zweites Gerät): abgelehnt", r.status === 409, String(r.status));
   r = await api("PATCH", `/api/collections/vaults/records/${vaultId}`, { token, json: { ai_key: null }, headers: { ...S(stamp), "X-Tresor-Stand": "" } });
@@ -674,7 +726,7 @@ check("  Anmeldung mit neuem Passwort", auth.status === 200, String(auth.status)
   r = await api("POST", "/api/collections/users/confirm-email-change", { json: { token: changeToken, check: changeCheck, password: "falsch-falsch-falsch" } });
   check("Bestätigen mit falschem Passwort: abgelehnt", r.status === 400, String(r.status));
   r = await api("POST", "/api/collections/users/confirm-email-change", { json: { token: changeToken, password: pw } });
-  check("Bestätigen ohne den Zufallswert aus der Mail: abgelehnt", r.status === 400 && /gilt nicht/.test(JSON.stringify(r.data)), String(r.status) + JSON.stringify(r.data));
+  check("Bestätigen ohne den Zufallswert aus der Mail: abgelehnt", r.status === 400 && /Link abgelaufen/.test(JSON.stringify(r.data)), String(r.status) + JSON.stringify(r.data));
   before = mailsNow();
   r = await api("POST", "/api/collections/users/confirm-email-change", { json: { token: changeToken, check: changeCheck, password: pw } });
   check("Bestätigen mit Passwort", r.status === 204, JSON.stringify(r.data));
@@ -715,14 +767,14 @@ check("  Anmeldung mit neuem Passwort", auth.status === 200, String(auth.status)
     // Prüfrunde 6: exactly the link on its way, rebuilt like this, but without the random value from the mail.
     const probe = randomBytes(18).toString("base64url");
     r = await api("POST", "/api/collections/users/confirm-password-reset", { json: { token: sign(head, payload), password: probe, passwordConfirm: probe } });
-    check("  genau nachgebauter Link ohne den Zufallswert aus der Mail: abgelehnt", r.status === 400 && /gilt nicht/.test(JSON.stringify(r.data)), String(r.status) + JSON.stringify(r.data));
+    check("  genau nachgebauter Link ohne den Zufallswert aus der Mail: abgelehnt", r.status === 400 && /Link abgelaufen/.test(JSON.stringify(r.data)), String(r.status) + JSON.stringify(r.data));
     r = await api("POST", "/api/collections/users/confirm-password-reset", { json: { token: sign(head, payload), check: "x".repeat(40), password: probe, passwordConfirm: probe } });
-    check("  mit erfundenem Zufallswert: abgelehnt", r.status === 400 && /gilt nicht/.test(JSON.stringify(r.data)), String(r.status) + JSON.stringify(r.data));
+    check("  mit erfundenem Zufallswert: abgelehnt", r.status === 400 && /Link abgelaufen/.test(JSON.stringify(r.data)), String(r.status) + JSON.stringify(r.data));
     const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
     const forged = sign(head, Buffer.from(JSON.stringify({ ...claims, exp: claims.exp - 1 })).toString("base64url"));
     const probePw = randomBytes(18).toString("base64url");
     r = await api("POST", "/api/collections/users/confirm-password-reset", { json: { token: forged, check: resetCheck, password: probePw, passwordConfirm: probePw } });
-    check("  nachgebauter, nie verschickter Link: abgelehnt (Prüfwert)", r.status === 400 && /gilt nicht/.test(JSON.stringify(r.data)), String(r.status) + JSON.stringify(r.data));
+    check("  nachgebauter, nie verschickter Link: abgelehnt (Prüfwert)", r.status === 400 && /Link abgelaufen/.test(JSON.stringify(r.data)), String(r.status) + JSON.stringify(r.data));
   }
   const resetPw = (await import("node:crypto")).randomBytes(18).toString("base64url");
   r = await api("POST", "/api/collections/users/confirm-password-reset", { json: { token: resetToken, check: resetCheck, password: "kurz12345", passwordConfirm: "kurz12345" } });

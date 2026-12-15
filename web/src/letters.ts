@@ -10,6 +10,9 @@ import { newDocKey, lockDocKey, openDocKey, lockJson, openJson, lockPage, openPa
 import { emptyMeta, type LetterMeta, type LetterPublic } from "./letter";
 import { ownFolderIds } from "./own-folders-pure";
 import { cleanKeys, cleanNames } from "./hidden-pages.ts";
+import { cleanRedactions } from "./redact-pure";
+import { cleanRedactedTexts } from "./text-redact";
+import type { MailLayout } from "./mail-frames";
 import * as session from "./session";
 
 export interface Page {
@@ -22,6 +25,8 @@ export interface Page {
   mailBody?: boolean;
   /** Source text and header for imported mail; the generated PDF is for display and export. */
   mailText?: { header: string; body: string };
+  /** Where each line of the drawn mail text sits (mail-view.ts): for the red frames around blacked-out passages. */
+  mailLayout?: MailLayout;
   /** Position of the stored file this page comes from (set by loadPages; a mail's parts share it). */
   stored?: number;
 }
@@ -89,6 +94,8 @@ async function open(record: DocumentRecord): Promise<Letter> {
         const meta: LetterMeta = {
           ...emptyMeta(), ...rest, own_folders: ownFolderIds(opened), hidden_pages: cleanKeys(opened.hidden_pages),
           open_attachments: cleanKeys(opened.open_attachments), page_names: cleanNames(opened.page_names),
+          confidential: opened.confidential === true, redactions: cleanRedactions(opened.redactions),
+          redacted_text: cleanRedactedTexts(opened.redacted_text),
         };
         letter = { record, pub, meta, docKey, broken: "", metaBroken: false };
       } catch {
@@ -110,6 +117,14 @@ export function isTrashed(letter: Letter): boolean {
   return !!letter.record.trashed;
 }
 
+/**
+ * "Streng vertraulich" (Schwärzen): the mark on the server or the one locked in the letter, whichever says so. So a
+ * letter whose details cannot be opened still counts as confidential, and so does one whose server mark was taken.
+ */
+export function isConfidential(letter: Letter): boolean {
+  return !!letter.record.confidential || letter.meta.confidential;
+}
+
 export async function getLetter(id: string): Promise<Letter> {
   return open(await documents().getOne(id));
 }
@@ -122,7 +137,8 @@ export async function createLetter(plainPages: Page[], id = newRecordId(), title
   delete docKey.raw;
   const metaWrap = await lockJson(meta, docKey, id, "meta");
   const locked = await Promise.all(plainPages.map((p) => lockPage(p.bytes, p.mime, docKey, id)));
-  const { record, existed } = await createLockedDocument(id, title, keyWrap, metaWrap, locked);
+  // "Streng vertraulich" (Schwärzen, NEXTSTEPS 1): it waits for its black boxes from the start.
+  const { record, existed } = await createLockedDocument(id, title, keyWrap, metaWrap, locked, meta.confidential);
   if (existed) {
     // An earlier try ("Erneut versuchen" after a lost answer) or another device (the same mail imported twice)
     // stored it first, locked with its own key: this try's key and pages are dropped, the stored letter is opened
@@ -150,7 +166,9 @@ export async function saveLetter(
   letter: Letter,
   pub: LetterPublic,
   meta: LetterMeta,
-  status?: { ai_status: DocumentRecord["ai_status"]; ai_error: string }
+  status?: { ai_status: DocumentRecord["ai_status"]; ai_error: string },
+  /** "Streng vertraulich" switched in "Bearbeiten" (Schwärzen, Schritt 6); the server then lets it wait. */
+  confidential?: boolean
 ): Promise<Letter> {
   if (!letter.docKey) throw new Error("Dieser Brief kann nicht gespeichert werden.");
   // Unreadable details are never overwritten by an edit (Prüfrunde 3, A11); only reading the letter
@@ -158,7 +176,10 @@ export async function saveLetter(
   if (letter.metaBroken && !status) throw new Error("Die Angaben dieses Briefs lassen sich nicht öffnen. „Neu lesen“ legt sie neu an.");
   const id = letter.record.id;
   const metaWrap = await lockJson(meta, letter.docKey, id, "meta");
-  const record = await updateDocument(letter.record, { title: pub.title || "Neuer Brief", deadline: pub.deadline, meta: metaWrap, ...(status ?? {}) });
+  const record = await updateDocument(letter.record, {
+    title: pub.title || "Neuer Brief", deadline: pub.deadline, meta: metaWrap, ...(status ?? {}),
+    ...(confidential === undefined ? {} : { confidential }),
+  });
   return remember(letter, record, { pub: { title: record.title, deadline: record.deadline || "" }, meta, metaBroken: false });
 }
 
@@ -171,7 +192,7 @@ export async function appendPages(letter: Letter, plainPages: Page[]): Promise<L
   const id = letter.record.id;
   const known = pages.get(id);
   const locked = await Promise.all(plainPages.map((p) => lockPage(p.bytes, p.mime, letter.docKey!, id)));
-  const record = await appendLockedPages(letter.record, locked);
+  const record = await appendLockedPages(letter.record, locked, isConfidential(letter));
   if (known && known.length === letter.record.pages.length) cachePages(id, [...known, ...plainPages]);
   return remember(letter, record);
 }
@@ -197,6 +218,15 @@ async function loadStoredPages(letter: Letter): Promise<Page[]> {
   }
   cachePages(id, out);
   return out;
+}
+
+/**
+ * The part of its stored file a shown page is: a mail opens into its text (0) and its attachments (1, 2, …), a photo
+ * or PDF is part 0. Used wherever a black box is placed or looked up (marking, the letter view, reading), so a box
+ * always lands on the same page (Schwärzen, redact-pure.ts).
+ */
+export function partOf(all: readonly Page[], page: Page): number {
+  return all.filter((q) => q.stored === page.stored).indexOf(page);
 }
 
 export function isVisualPage(page: Page): boolean {

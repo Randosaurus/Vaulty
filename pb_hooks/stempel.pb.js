@@ -9,11 +9,16 @@
 onRecordCreateRequest((e) => {
   const s = require(`${__hooks}/lib/stempel.js`);
   s.requireStamp(e);
-  s.onlyKeys(e, ["id", "owner", "title", "deadline", "key_wrap", "meta", "pages"]);
+  s.onlyKeys(e, ["id", "owner", "title", "deadline", "key_wrap", "meta", "pages", "ai_status", "confidential"]);
   if (!s.isWrap(e.record.get("key_wrap")) || !s.isWrap(e.record.get("meta"))) throw new BadRequestError("Brief ist nicht verschlossen.");
   s.checkNewPages(e.record);
   if (!e.record.get("title")) e.record.set("title", "Neuer Brief");
-  e.record.set("ai_status", "pending");
+  // A new letter is unread, or (Schwärzen, NEXTSTEPS 1) waits from its first moment until the owner has marked
+  // what to black out: set afterwards, another device could read it unmarked in between.
+  const status = e.record.getString("ai_status");
+  if (status && status !== "pending" && status !== "waiting") throw new BadRequestError("Ein neuer Brief ist ungelesen.");
+  // A letter marked "streng vertraulich" always starts waiting.
+  e.record.set("ai_status", status === "waiting" || e.record.getBool("confidential") ? "waiting" : "pending");
   e.record.set("ai_error", "");
   e.record.set("trashed", "");
   e.next();
@@ -25,7 +30,7 @@ onRecordUpdateRequest((e) => {
   if (e.hasSuperuserAuth()) return e.next();
   // Pages are only ever added at the end; the letter's key never changes.
   // ("pages+", "+pages", "pages-" all arrive as "pages"; the list check below allows only appending)
-  s.onlyKeys(e, ["title", "deadline", "meta", "ai_status", "ai_error", "trashed", "pages"]);
+  s.onlyKeys(e, ["title", "deadline", "meta", "ai_status", "ai_error", "trashed", "pages", "confidential"]);
   const before = e.record.original();
 
   if (toString(e.record.get("key_wrap")) !== toString(before.get("key_wrap"))) throw new BadRequestError("Der Briefschlüssel lässt sich nicht ändern.");
@@ -39,6 +44,18 @@ onRecordUpdateRequest((e) => {
   s.checkNewPages(e.record);
   if (!s.isWrap(e.record.get("meta"))) throw new BadRequestError("Angaben sind nicht verschlossen.");
   if (s.AI_ERRORS.indexOf(e.record.getString("ai_error")) < 0) throw new BadRequestError("Unbekannter Fehlercode.");
+  // "Streng vertraulich" (Schwärzen): a letter that just got this mark or new pages has parts without black boxes
+  // yet, so it waits again, whatever the device asked for (also an old app version that knows nothing of it).
+  if (e.record.getBool("confidential") && (!before.getBool("confidential") || now.length > old.length)) {
+    e.record.set("ai_status", "waiting");
+    e.record.set("ai_error", "");
+  }
+  // A waiting letter is released only as unread ("Fertig"): never straight to being read, nor marked as read by an
+  // edit, so no device reads it before the owner has marked everything.
+  const status = e.record.getString("ai_status");
+  if (before.getString("ai_status") === "waiting" && status !== "waiting" && status !== "pending") {
+    throw new BadRequestError("Dieser Brief wartet aufs Schwärzen.");
+  }
   s.writeIfUnchanged(e, "documents", before, "Dieser Brief wurde inzwischen woanders geändert.");
 }, "documents");
 
@@ -84,7 +101,7 @@ onRecordUpdateRequest((e) => {
     } else {
       s.requireStamp(e);
       // emergency = Notfallcode tauschen (the app has checked the new code with a probe first)
-      s.onlyKeys(e, ["ai_key", "ai_notes", "backup_recipient", "emergency", "deadline_reminders_paused", "deadline_reminder_recipients", "deadline_reminder_days", "mail_recipient", "mail_sender", "mail_senders", "mail_split", "own_folders"]);
+      s.onlyKeys(e, ["ai_key", "ai_notes", "backup_recipient", "emergency", "deadline_reminders_paused", "deadline_reminder_recipients", "deadline_reminder_days", "mail_recipient", "mail_sender", "mail_senders", "mail_split", "mail_secret", "own_folders"]);
       // The device must have changed what it last loaded (e.g. the list of own folders).
       if (s.header(e, s.VERSION_HEADER) !== current.getString("updated")) {
         throw new ApiError(409, "Die Tresor-Einstellungen wurden inzwischen geändert. Bitte öffne sie erneut.");
@@ -97,6 +114,8 @@ onRecordUpdateRequest((e) => {
       if (toString(aiNotes) !== "" && toString(aiNotes) !== "null" && !s.isWrap(aiNotes)) throw new BadRequestError("Anweisungen für die KI sind nicht verschlossen.");
       const mailSplit = e.record.get("mail_split");
       if (toString(mailSplit) !== "" && toString(mailSplit) !== "null" && !s.isWrap(mailSplit)) throw new BadRequestError("Stichwort für den Mail-Import ist nicht verschlossen.");
+      const mailSecret = e.record.get("mail_secret");
+      if (toString(mailSecret) !== "" && toString(mailSecret) !== "null" && !s.isWrap(mailSecret)) throw new BadRequestError("Stichwort für den Mail-Import ist nicht verschlossen.");
       const ownFolders = e.record.get("own_folders");
       if (toString(ownFolders) !== "" && toString(ownFolders) !== "null" && !s.isWrap(ownFolders)) throw new BadRequestError("Eigene Ordner sind nicht verschlossen.");
       if (!s.isCodeWrap(e.record.get("emergency"))) throw new BadRequestError("Notfall-Kopie hat ein falsches Format.");

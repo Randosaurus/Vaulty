@@ -1,4 +1,4 @@
-<!-- For the AI: replace every <placeholder> at the end of the setup (Blueprint Part 5 E) and remove whatever was deselected in questions 9 to 13. Then delete this line. -->
+<!-- For the AI: replace every <placeholder> at the end of the setup (Blueprint Part 5 E) and remove whatever was deselected in questions 4 to 8. Then delete this line. -->
 
 # Regular check: can I get to my letters?
 

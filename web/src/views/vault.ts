@@ -96,7 +96,7 @@ export function renderVaultSetup(root: HTMLElement, existing: VaultRecord | null
         vault = await saveVault(vault, wrap, await stampHash(await deriveStamp(key!)));
         showProbe();
       } catch (err) {
-        error.textContent = "Speichern ging nicht: " + errorMessage(err);
+        error.textContent = "Speichern nicht möglich: " + errorMessage(err);
         error.hidden = false;
         busy(next, false);
       }
@@ -288,7 +288,7 @@ export function renderAddDevice(root: HTMLElement, existing: DeviceRecord[], onD
       });
       go.replaceWith(confirm);
     } catch (err) {
-      error.textContent = "Speichern ging nicht: " + errorMessage(err);
+      error.textContent = "Speichern nicht möglich: " + errorMessage(err);
       error.hidden = false;
       go.disabled = false;
     }

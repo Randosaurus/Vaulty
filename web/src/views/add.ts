@@ -1,6 +1,7 @@
 import { createLetter } from "../letters";
 import { newRecordId } from "../api";
-import { MAX_LETTER_FILES, LETTER_FULL } from "../letter";
+import { MAX_LETTER_FILES, LETTER_FULL, emptyMeta } from "../letter";
+import { markWhenShown } from "./detail";
 import { readAllUnread } from "../read-letter";
 import { refreshHome } from "./home";
 import { scanPage } from "./scan";
@@ -11,6 +12,8 @@ import * as session from "../session";
 
 /** A part of a multi-file upload: all photos together, or one PDF. */
 type Part = { kind: "photos"; count: number } | { kind: "pdf"; file: File };
+/** A letter still to be filed: its id is chosen before sending, the same on every try (createLockedDocument). */
+type Todo = { id: string; files: File[]; confidential: boolean };
 
 const isPdfFile = (f: File) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf");
 
@@ -36,6 +39,11 @@ export function renderAdd(root: HTMLElement): void {
   const camera = h("input", { type: "file", accept: "image/*", capture: "environment", hidden: true });
   const picker = h("input", { type: "file", accept: "image/jpeg,image/png,image/webp,application/pdf,.pdf", multiple: true, hidden: true });
   const body = h("div", { class: "add-body" });
+  // "Streng vertraulich" (Schwärzen, NEXTSTEPS 1): the letter waits until its secrets are blacked out, the AI only
+  // ever gets it with the boxes burned in. Off by default; kept while photos are collected.
+  const confidential = h("input", { type: "checkbox" });
+  const confidentialBox = h("label", { class: "check add-confidential" }, confidential,
+    h("span", {}, "Streng vertraulich", h("span", { class: "muted small" }, "Geheime Stellen schwärzen, bevor die KI liest.")));
   const error = h("p", { class: "error", hidden: true });
 
   const showError = (msg: string) => {
@@ -68,7 +76,8 @@ export function renderAdd(root: HTMLElement): void {
     if (busy) return;
     if (!pages.length) {
       body.replaceChildren(
-        h("div", { class: "choices" }, cameraButton("Foto aufnehmen"), fileButton("Datei wählen (PDF oder Bilder)"))
+        h("div", { class: "choices" }, cameraButton("Foto aufnehmen"), fileButton("Datei wählen (PDF oder Bilder)")),
+        confidentialBox
       );
       return;
     }
@@ -110,7 +119,8 @@ export function renderAdd(root: HTMLElement): void {
               h("button", { type: "button", class: "secondary desktop-only", onclick: () => picker.click() }, icon("plus"), h("span", {}, "Seite hinzufügen")),
             ]),
         h("button", { type: "button", class: "primary", onclick: () => void upload([pages.map((p) => p.file)]) }, "Fertig")
-      )
+      ),
+      confidentialBox
     );
   };
 
@@ -205,7 +215,8 @@ export function renderAdd(root: HTMLElement): void {
 
   // Every group of files becomes one letter. One letter opens right away; several go to the list, where the
   // AI reads them one after the other.
-  const upload = (groups: File[][]) => fileLetters(groups.map((files) => ({ id: newRecordId(), files })), groups.length, []);
+  const upload = (groups: File[][]) =>
+    fileLetters(groups.map((files) => ({ id: newRecordId(), files, confidential: confidential.checked })), groups.length, []);
 
   // What a letter still to be filed is called on the page.
   const label = (files: File[]) => {
@@ -218,7 +229,7 @@ export function renderAdd(root: HTMLElement): void {
   // Files letter by letter (Prüfrunde 5). Each letter has its id before it is sent, the same on every try, so a
   // lost answer never makes it twice (createLockedDocument). A letter that is filed leaves the page at once; on a
   // failure only the rest stays, by name, with "Erneut versuchen".
-  const fileLetters = async (todo: { id: string; files: File[] }[], total: number, made: string[]) => {
+  const fileLetters = async (todo: Todo[], total: number, made: string[]) => {
     busy = true;
     error.hidden = true;
     const status = h("p", {});
@@ -230,7 +241,8 @@ export function renderAdd(root: HTMLElement): void {
         const plain = await Promise.all(
           next.files.map(async (f) => ({ mime: isPdfFile(f) ? "application/pdf" : f.type || "image/jpeg", bytes: new Uint8Array(await f.arrayBuffer()) }))
         );
-        await createLetter(plain, next.id);
+        // a confidential letter waits on the server from its first moment (letters.ts, stempel.pb.js)
+        await createLetter(plain, next.id, "Neuer Brief", next.confidential ? { ...emptyMeta(), confidential: true } : emptyMeta());
       } catch (err) {
         if (releasePages !== release) return; // page left or Vaulty closed meanwhile
         showRetry(todo, total, made, err);
@@ -245,18 +257,21 @@ export function renderAdd(root: HTMLElement): void {
       }
     }
     busy = false;
+    const secret = confidential.checked;
     if (made.length === 1) {
       toast("Brief abgelegt");
+      // confidential: straight on to blacking out (the letter waits until then)
+      if (secret) markWhenShown(made[0]);
       window.location.hash = `#/doc/${made[0]}`;
       return;
     }
-    toast(`${made.length} Briefe abgelegt`);
+    toast(secret ? `${made.length} Briefe abgelegt, sie warten aufs Schwärzen` : `${made.length} Briefe abgelegt`);
     window.location.hash = "#/";
     // The list shows the new letters at once; each finished reading refreshes it (as after opening Vaulty).
     void readAllUnread(refreshHome);
   };
 
-  const showRetry = (todo: { id: string; files: File[] }[], total: number, made: string[], err: unknown) => {
+  const showRetry = (todo: Todo[], total: number, made: string[], err: unknown) => {
     const cancel = () => {
       busy = false;
       // Something is filed: the rest is dropped and the list shows what is there. Nothing filed: back to the

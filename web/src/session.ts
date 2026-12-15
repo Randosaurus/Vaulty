@@ -81,7 +81,14 @@ export function lock(): void {
   backupRecipient = "";
   mail = null;
   thisDevice = "";
-  for (const handler of onLockHandlers) handler();
+  // One by one: a failing screen must never stop the others from clearing, nor the lock itself (Prüfrunde 8).
+  for (const handler of onLockHandlers) {
+    try {
+      handler();
+    } catch (err) {
+      console.error(err);
+    }
+  }
 }
 
 // --- Automatisch schließen ----------------------------------------------------

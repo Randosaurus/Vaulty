@@ -22,6 +22,8 @@ const PATHS: Record<string, string> = {
   devices: '<path d="M13 16H3V5h17v5M7 20h6M10 16v4"/><rect x="16" y="12" width="5" height="9" rx="1"/>',
   "folder-heart": '<path d="M4 6h5l2 2h9v11H4z"/><path d="M12 16s-3-1.6-3-3.1a1.6 1.6 0 0 1 3-.8 1.6 1.6 0 0 1 3 .8c0 1.5-3 3.1-3 3.1z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  minus: '<path d="M5 12h14"/>',
+  fullscreen: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>',
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
@@ -32,6 +34,8 @@ const PATHS: Record<string, string> = {
   camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
   crop: '<path d="M7 3v14h14M3 7h14v14"/>',
   file: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/>',
+  // a sheet with a blacked-out line: "streng vertraulich" (Schwärzen)
+  confidential: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/><rect x="9.5" y="12" width="7" height="3" fill="currentColor"/>',
   back: '<path d="M15 5l-7 7 7 7"/>',
   up: '<path d="M5 15l7-7 7 7"/>',
   down: '<path d="M5 9l7 7 7-7"/>',

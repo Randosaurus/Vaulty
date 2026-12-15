@@ -1,9 +1,11 @@
 import { FOLDERS, ConflictError, type Fact } from "../api";
-import { getLetter, saveLetter, isTrashed, type Letter } from "../letters";
+import { getLetter, saveLetter, isTrashed, isConfidential, type Letter } from "../letters";
+import { secretByLabel, storedSecret } from "../letter";
+import { titleWithoutSecrets } from "../text-redact";
 import { icon } from "../icons";
 import { h, mountOpen, toast, errorMessage } from "../ui";
 import { loadOwnFolders } from "../own-folders";
-import { renderOriginal } from "./detail";
+import { renderOriginal, markWhenShown } from "./detail";
 import { ownFolderPicker } from "./own-folder-picker";
 
 const toInput = (v: string) => (v ? v.slice(0, 10) : "");
@@ -32,6 +34,11 @@ export async function renderEdit(root: HTMLElement, id: string): Promise<void> {
   // Ticks count with "Speichern" (a new folder itself is created at once).
   const ownPicker = ownFolderPicker(ownFolders, doc.own_folders);
 
+  // "Streng vertraulich" afterwards (Schwärzen, Schritt 6): on, the letter waits and the marking screen opens; the
+  // AI reads it anew only with the boxes. Off again, the boxes and marked passages go and it is a normal letter.
+  const wasConfidential = isConfidential(letter);
+  const confidential = h("input", { type: "checkbox", checked: wasConfidential });
+  const confidentialBox = h("label", { class: "check" }, confidential, h("span", {}, "Streng vertraulich"));
   const title = h("input", { type: "text", value: doc.title, maxlength: 300 });
   const sender = h("input", { type: "text", value: doc.sender, maxlength: 300 });
   const docDate = h("input", { type: "date", value: toInput(doc.doc_date) });
@@ -57,10 +64,25 @@ export async function renderEdit(root: HTMLElement, id: string): Promise<void> {
   const addFact = (f: Fact) => {
     const label = h("input", { type: "text", value: f.label, placeholder: "Bezeichnung", "aria-label": "Bezeichnung" });
     const value = h("input", { type: "text", value: f.value, placeholder: "Wert", "aria-label": "Wert", class: "mono", autocomplete: "off", spellcheck: "false" });
-    const row = h("div", { class: "fact-edit" }, label, value);
+    // Secret (Schwärzen, Schritt 4): never sent with "Vaulty fragen". A label like "PIN" makes it secret unless the
+    // owner switches it off by hand (the AI sometimes gives a plain date such a label). undefined = as the label says.
+    let choice = f.secret;
+    const isOn = () => choice ?? secretByLabel(label.value);
+    const secret = h("button", { type: "button", class: "icon-only fact-secret", onclick: () => { choice = !isOn(); showSecret(); } }, icon("lock"));
+    const showSecret = () => {
+      const on = isOn();
+      secret.setAttribute("aria-pressed", String(on));
+      secret.title = on ? "Geheim: geht nie an die KI" : "Als geheim markieren";
+      secret.setAttribute("aria-label", secret.title);
+    };
+    label.addEventListener("input", showSecret);
+    showSecret();
+    const row = h("div", { class: "fact-edit" }, label, value, secret);
     row.append(h("button", { type: "button", class: "icon-only", "aria-label": "Entfernen", onclick: () => row.remove() }, icon("close")));
+    secrets.set(row, () => storedSecret(isOn(), label.value, f.secret));
     factsBox.append(row);
   };
+  const secrets = new Map<Element, () => boolean | undefined>();
   (doc.facts ?? []).forEach(addFact);
 
   const save = h("button", { type: "submit", class: "primary" }, "Speichern");
@@ -86,7 +108,8 @@ export async function renderEdit(root: HTMLElement, id: string): Promise<void> {
       factsBox,
       h("button", { type: "button", class: "secondary", onclick: () => addFact({ label: "", value: "" }) }, icon("plus"), h("span", {}, "Angabe hinzufügen"))
     ),
-    h("label", { class: "check" }, hasCodes, h("span", {}, "Enthält Codes (Schlüssel-Symbol)")),
+    h("label", { class: "check" }, hasCodes, h("span", {}, "Enthält Codes")),
+    confidentialBox,
     h("label", {}, "Stichwörter für die Suche (mit Komma getrennt)", keywords),
     h("details", {}, h("summary", {}, "Erkannter Text"), fullText),
     h("div", { class: "actions" }, save, h("a", { class: "secondary", href: back }, "Abbrechen"))
@@ -94,16 +117,29 @@ export async function renderEdit(root: HTMLElement, id: string): Promise<void> {
 
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    const switchedOn = confidential.checked && !wasConfidential;
+    const switchedOff = !confidential.checked && wasConfidential;
+    // A waiting letter is read right after saving: what was just typed here is replaced too (Prüfrunde 9).
+    if (switchedOff && !confirm(letter.record.ai_status === "waiting"
+      ? "Streng vertraulich ausschalten? Die Kästen und markierten Stellen werden gelöscht. Die KI liest den Brief danach gleich ungeschwärzt und überschreibt dabei deine Einträge."
+      : "Streng vertraulich ausschalten? Die Kästen und markierten Stellen werden gelöscht, die KI bekommt den Brief beim nächsten Lesen ungeschwärzt.")) return;
     save.disabled = true;
     const facts: Fact[] = [];
     factsBox.querySelectorAll(".fact-edit").forEach((row) => {
       const [l, v] = Array.from(row.querySelectorAll("input"));
-      if (v.value.trim()) facts.push({ label: l.value.trim() || "Angabe", value: v.value.trim() });
+      const secret = secrets.get(row)?.();
+      // A secret without value stays: it waits to be filled in ("eintragen" on the letter).
+      if (v.value.trim() || (secret === true && l.value.trim()))
+        facts.push({ label: l.value.trim() || "Angabe", value: v.value.trim(), ...(secret !== undefined ? { secret } : {}) });
     });
     try {
       await saveLetter(
         letter,
-        { title: title.value.trim() || "Neuer Brief", deadline: fromInput(deadline.value) },
+        // the server sees the title: a secret value or a blacked-out passage never stays in it (Prüfrunde 8)
+        {
+          title: titleWithoutSecrets(title.value.trim() || "Neuer Brief", facts, switchedOff ? [] : letter.meta.redacted_text),
+          deadline: fromInput(deadline.value),
+        },
         {
         ...letter.meta,
         sender: sender.value.trim(),
@@ -121,11 +157,20 @@ export async function renderEdit(root: HTMLElement, id: string): Promise<void> {
         full_text: fullText.value,
         // saved by hand = checked: an unclear deadline is settled (entered, or left empty on purpose)
         deadline_unclear: "",
+        // no longer confidential: no boxes or marked passages stay behind that would do nothing
+        ...(switchedOff ? { confidential: false, redactions: [], redacted_text: [] } : {}),
         },
-        // edited by hand: the AI must not overwrite it later on its own ("Neu lesen" still can)
-        { ai_status: "done", ai_error: "" }
+        // edited by hand: the AI must not overwrite it later on its own ("Neu lesen" still can). A letter waiting for
+        // its black boxes keeps waiting (Schwärzen): only "Fertig" lets it be read. Made confidential here, it waits
+        // (the server sees to that too); no longer confidential while waiting, it is read as it is.
+        switchedOn || (letter.record.ai_status === "waiting" && !switchedOff)
+          ? { ai_status: "waiting", ai_error: "" }
+          : letter.record.ai_status === "waiting" ? { ai_status: "pending", ai_error: "" } : { ai_status: "done", ai_error: "" },
+        switchedOn || switchedOff ? confidential.checked : undefined
       );
       toast("Gespeichert");
+      // just made confidential: straight on to blacking out, as for a new confidential letter
+      if (switchedOn) markWhenShown(id);
       window.location.hash = back;
     } catch (err) {
       if (err instanceof ConflictError) {

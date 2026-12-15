@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { emptyMeta } from "../src/letter.ts";
-import { answerPrompt, cleanAnswer, cleanRefs, indexLine, letterDetail, letterIndex, lineHash, mostSimilar, newMark, packVector, unpackVector, senderKey, toAskLetters, withSameSender } from "../src/question.ts";
+import { answerPrompt, cleanAnswer, cleanRefs, indexLine, letterDetail, letterIndex, lineHash, mostSimilar, newMark, packVector, unpackVector, senderKey, toAskLetters, withSameSender, sendableLetter, UNREAD_CONFIDENTIAL_TITLE } from "../src/question.ts";
 
 const letters = toAskLetters([
   {
@@ -85,4 +85,17 @@ test("Fingerabdruck: speichern, lesen, ähnlichste zuerst (Prüfrunde 2, B6)", a
   assert.equal(await lineHash("a"), await lineHash("a"));
   assert.notEqual(await lineHash("a"), await lineHash("b"));
   assert.equal(letterIndex(letters).split("\n")[0], `[1] ${indexLine(letters[0])}`);
+});
+
+test("Prüfrunde 8: ein vertraulicher Brief, der noch wartet, gibt keinen Titel und keinen Inhalt mit", () => {
+  const pub = { title: "Ihr Einmalcode 481526", deadline: "2027-01-31 12:00:00.000Z" };
+  const meta = { ...emptyMeta(), sender: "Bank AG", folder: "bank", summary: "Code", full_text: "Code 481526", keywords: "Code", facts: [{ label: "Code", value: "481526" }] };
+  const waiting = sendableLetter(pub, meta, true);
+  const [line] = toAskLetters([{ id: "bbbbbbbbbbbbbbb", created: "2026-12-15 10:00:00.000Z", ...waiting }]);
+  assert.doesNotMatch(indexLine(line) + letterDetail(line, "M"), /481526/);
+  assert.equal(waiting.pub.title, UNREAD_CONFIDENTIAL_TITLE);
+  assert.match(indexLine(line), /Bank AG/, "sender, date and folder still go");
+  assert.equal(waiting.pub.deadline, pub.deadline);
+  // read blacked out: everything as usual
+  assert.deepEqual(sendableLetter(pub, meta, false), { pub, meta });
 });

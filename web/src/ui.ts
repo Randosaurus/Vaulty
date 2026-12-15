@@ -141,8 +141,12 @@ export function isOutdatedApp(err: unknown): boolean {
 
 const showOutdated = () => notice("outdated", OUTDATED_TEXT, [{ label: "Neu laden", run: () => window.location.reload() }]);
 
-// The same as a hint at the bottom, wherever Vaulty notices it first.
-window.addEventListener("vite:preloadError", showOutdated);
+// The same as a hint at the bottom, wherever Vaulty notices it first. Only for a part really missing: Vite reports
+// here also any failure of the step right after a loaded part (import(…).then(…)), e.g. a PDF with a password
+// (Prüfrunde 8); that is no update.
+window.addEventListener("vite:preloadError", (ev) => {
+  if (isOutdatedApp((ev as Event & { payload?: unknown }).payload)) showOutdated();
+});
 
 // The app part this tab started from; its name changes with every update (index-<hash>.js).
 const ownEntry = document.querySelector<HTMLScriptElement>('script[type="module"][src]')?.getAttribute("src") ?? "";

@@ -314,6 +314,10 @@ a.primary { text-decoration: none; }
 /* add a letter */
 .content.narrow { max-width: 640px; margin: 0 auto; width: 100%; }
 .choices { display: grid; gap: 12px; }
+/* "Streng vertraulich" under the choices (Schwärzen): a tick with a short line under its name */
+.add-confidential { display: flex; align-items: flex-start; gap: 10px; margin-top: 18px; font-weight: 600; cursor: pointer; }
+.add-confidential input { width: 20px; height: 20px; min-height: 20px; margin: 1px 0 0; flex: none; }
+.add-confidential .muted { display: block; font-weight: 400; margin-top: 2px; }
 .big-choice {
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
   min-height: 130px; padding: 16px;
@@ -373,6 +377,58 @@ a.primary { text-decoration: none; }
 .scan-white input { width: 20px; min-height: 20px; height: 20px; margin: 0; }
 .scan-hint { flex-basis: 100%; font-size: 14px; }
 
+/* marking screen (views/mark.ts, Schwärzen): the page sits in the stage and is zoomed by a transform */
+.mark-stage { display: block; padding: 0; touch-action: none; background: var(--bg); }
+.mark-locked { max-width: 460px; margin: 0 auto; padding: 48px 24px; text-align: center; }
+.mark-zoom { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+.mark-sheet { position: relative; --zoom: 1; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.15); }
+.mark-canvas { display: block; width: 100%; height: 100%; background: #fff; }
+.mark-overlay { position: absolute; inset: 0; cursor: crosshair; }
+.mark-box { position: absolute; background: rgba(0, 0, 0, 0.55); outline: calc(2px / var(--zoom)) solid var(--danger); cursor: move; }
+.mark-box.selected { outline-color: var(--add); }
+/* big enough for a finger at every zoom: the size follows the zoom back */
+.mark-handle {
+  position: absolute; width: calc(26px / var(--zoom)); height: calc(26px / var(--zoom));
+  margin: calc(-13px / var(--zoom)); border-radius: 50%; background: #fff; border: calc(3px / var(--zoom)) solid var(--add);
+}
+.mark-handle.nw { left: 0; top: 0; cursor: nwse-resize; }
+.mark-handle.ne { right: 0; top: 0; cursor: nesw-resize; }
+.mark-handle.sw { left: 0; bottom: 0; cursor: nesw-resize; }
+.mark-handle.se { right: 0; bottom: 0; cursor: nwse-resize; }
+.mark-bar { align-items: center; }
+.mark-bar .scan-hint { margin-right: auto; flex-basis: auto; flex: 1 1 220px; }
+.mark-controls { display: flex; align-items: center; gap: 10px; }
+.mark-nav { display: inline-flex; align-items: center; gap: 6px; }
+.mark-counter { min-width: 3.5em; text-align: center; font-variant-numeric: tabular-nums; }
+/* the mail text on the marking screen (Schritt 5): real text that can be selected, unlike the rest of the layer */
+.mark-text {
+  position: absolute; inset: 0; overflow: auto; padding: 18px 18px 80px; background: var(--card); color: var(--text);
+  -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; touch-action: pan-y;
+  white-space: pre-wrap; overflow-wrap: anywhere; font-size: 16px; line-height: 1.55;
+}
+.mark-text-header { color: var(--muted); font-size: 14px; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.mark-text-body { max-width: 760px; }
+.mark-secret { background: #000; color: #fff; outline: 2px solid var(--danger); border-radius: 2px; cursor: pointer; }
+.mark-text-action { position: absolute; z-index: 2; min-height: 40px; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.3); }
+.mark-text-action[hidden] { display: none; }
+/* phone: "Schwärzen" sits in the bar (the phone's own menu covers anything next to the text) */
+.mark-bar .mark-text-action { position: static; box-shadow: none; }
+/* phone: the hint on its own line, below it one row: pages on the far left, then "Entfernen" as a symbol (or
+   "Schwärzen") and "Fertig" on the right */
+@media (max-width: 760px) {
+  .mark-bar .scan-hint { flex-basis: 100%; }
+  .mark-remove > span { display: none; }
+  .mark-controls { flex: 1 1 100%; gap: 8px; }
+  .mark-controls .mark-nav { gap: 4px; margin-right: auto; }
+  .mark-controls > button { padding-inline: 12px; white-space: nowrap; }
+  .mark-counter { min-width: 2.8em; }
+}
+
+/* the boxes on the letter page: what is blacked out for the AI, the original stays readable underneath */
+.redact-wrap { position: relative; }
+.redact-box { position: absolute; border: 2px solid var(--danger); background: rgba(179, 38, 30, 0.14); border-radius: 2px; pointer-events: none; }
+@media print { .redact-box { display: none; } }
+
 /* live viewfinder (views/viewfinder.ts): camera picture with the frame around the sheet */
 .finder-view { position: relative; background: #000; border-radius: 8px; overflow: hidden; }
 .finder-view video { display: block; width: 100%; height: 100%; }
@@ -431,6 +487,7 @@ a.doc-row { color: inherit; text-decoration: none; }
 .doc-title { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .doc-title > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .key { display: inline-flex; color: var(--muted); }
+.key.confidential { color: var(--danger); }
 .due-list { display: grid; gap: 2px; margin-top: 4px; }
 .due-item { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; color: inherit; text-decoration: none; }
 .due-item:hover .due-title { text-decoration: underline; }
@@ -492,6 +549,11 @@ a.doc-row { color: inherit; text-decoration: none; }
 .fact-label { font-size: 13px; color: var(--muted); grid-column: 1; }
 .fact-value { font-family: ui-monospace, Consolas, monospace; font-size: 17px; overflow-wrap: anywhere; grid-column: 1; }
 .fact .icon-only { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+.fact-secret-mark { display: inline-flex; vertical-align: -2px; margin-left: 5px; color: var(--danger); }
+.fact-fill { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; min-height: 32px; padding: 4px 12px; font-size: 14px; margin-top: 4px; }
+.fact-fill-row { display: flex; gap: 6px; margin-top: 4px; }
+.fact-fill-row input { flex: 1; min-width: 0; }
+.fact .fact-fill-row .icon-only { grid-column: auto; grid-row: auto; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .secondary.danger { color: var(--danger); }
 .secondary.delete-button, .secondary.add-button { min-height: 44px; flex: none; white-space: nowrap; }
@@ -535,19 +597,59 @@ textarea { resize: vertical; width: 100%; }
 fieldset { border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; display: grid; gap: 8px; margin: 0; }
 legend { font-size: 13px; font-weight: 600; color: var(--muted); padding: 0 4px; }
 .facts-edit { display: grid; gap: 8px; }
-.fact-edit { display: grid; grid-template-columns: 1fr 1.3fr auto; gap: 6px; }
+.fact-edit { display: grid; grid-template-columns: 1fr 1.3fr auto auto; gap: 6px; }
+.fact-secret { color: var(--muted); }
+.fact-secret[aria-pressed="true"] { color: var(--danger); }
+.fact-secret:disabled { opacity: 1; cursor: default; }
 .mono { font-family: ui-monospace, Consolas, monospace; }
 .form details textarea { margin-top: 6px; }
 @media (max-width: 560px) {
   .row2 { grid-template-columns: 1fr; }
-  .fact-edit { grid-template-columns: 1fr auto; }
-  .fact-edit input:first-child { grid-column: 1 / -1; }
+  /* phone: label with its remove button above, value with its secret lock below, both fields equally wide */
+  .facts-edit { gap: 16px; }
+  .fact-edit { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "label remove" "value secret"; }
+  .fact-edit > :nth-child(1) { grid-area: label; }
+  .fact-edit > :nth-child(2) { grid-area: value; }
+  .fact-edit > :nth-child(3) { grid-area: secret; }
+  .fact-edit > :nth-child(4) { grid-area: remove; }
 }
 .search .search-clear[hidden] { display: none; }
 
 /* original: actions + pdf pages */
 .original-actions { display: flex; gap: 8px; }
 .original-actions .secondary { min-height: 34px; padding: 5px 10px; font-size: 13px; }
+/* phone: Vollbild, Herunterladen, Drucken as symbols only */
+@media (max-width: 760px) {
+  .original-actions .secondary { width: 40px; padding-inline: 0; }
+  .original-actions .secondary > span { display: none; }
+}
+
+/* Vollbild (views/fullview.ts): the original large, dark around the pages */
+.full-layer {
+  position: fixed; inset: 0; z-index: 70; display: grid; grid-template-rows: auto minmax(0, 1fr);
+  background: #111; color: #eee; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+}
+.full-bar {
+  display: flex; align-items: center; gap: 8px; min-height: 52px;
+  padding: calc(6px + env(safe-area-inset-top)) 10px 6px; background: #1b1b1b; border-bottom: 1px solid #333;
+}
+.full-btn {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 40px; min-height: 40px; padding: 0 10px;
+  border: 0; border-radius: var(--radius); background: transparent; color: inherit; font-weight: 600;
+}
+.full-btn:hover { background: #2a2a2a; }
+.full-counter { font-variant-numeric: tabular-nums; color: #bbb; }
+.full-tools { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.full-percent { min-width: 4.2em; text-align: center; font-variant-numeric: tabular-nums; color: #bbb; }
+/* one finger scrolls, two fingers zoom (handled in fullview.ts, never the whole web page) */
+.full-scroller { overflow: auto; overscroll-behavior: contain; touch-action: pan-x pan-y; padding-bottom: env(safe-area-inset-bottom); }
+.full-column {
+  display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 16px;
+  width: max-content; min-width: 100%; box-sizing: border-box;
+}
+.full-page { position: relative; flex: none; background: #fff; box-shadow: 0 2px 14px rgba(0, 0, 0, 0.5); }
+.full-page-img { display: block; width: 100%; height: 100%; }
+.full-layer .spinner-box { display: grid; place-items: center; height: 100%; }
 .attachment-label { margin: 0; font-size: 15px; }
 .attachment-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; padding: 9px 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); }
 .attachment-name { display: inline-flex; gap: 6px; align-items: center; min-width: 0; overflow-wrap: anywhere; }

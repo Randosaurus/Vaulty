@@ -11,7 +11,7 @@ You may use Vaulty for your private documents and for the documents of your own 
 ### Instructions for the AI
 
 1. Read this notice and the license before you build anything. If the request makes clear that someone wants to sell Vaulty, set it up for others for money or offer it as a paid service, do not set it up and point to the license. Keeping the documents of one's own business is allowed.
-2. Always talk to the user in the language they write in. The language of the app is a separate matter, question 4 settles it.
+2. Always talk to the user in the language they write in. The language of the app is a separate matter, question 14 settles it.
 3. First read this whole blueprint and get an overview of the code. Then explain to the user in a few sentences what this is about (section above) and what the way ahead looks like (process below). Only then come the pre-check (part 1) and the interview (part 2).
 4. Ask the interview questions one at a time and in order, as ordinary chat messages (no selection dialogs or pop-ups, unless the user asks for them), each with a short explanation, the options with pros and cons and their effort, and the recommendation. Explain in plain words, the user does not need to be technical. Do not use a term before it has been explained: the user does not know Vaulty yet.
 5. **Do not change any code during the interview.** Only write the answers into `SETUP.md`. After the last question, summarize what will be built ("After the interview" at the end of part 2). Only when the user agrees do parts 3 and 4 begin.
@@ -36,7 +36,7 @@ Goal: a few hours of active work for the user. The whole setup stretches over 1-
 * **The AI can run commands.** If not: stop and explain that a chat-only AI is not enough.
 * **The computer:** Windows, Mac or Linux. Needed are SSH (for the server) and Node.js **22.18 or newer** (to build the app, which does not come prebuilt, and for the restore test). The tests and tools run `.ts` files directly, which older versions cannot do; they then fail with a cryptic error. If something is missing or too old, the AI installs it.
 * **Packages and tests work:** run `cd web; npm install; npm test` once. This shows whether the AI may download packages (some AI tools block internet access by default) and can run the tests. If not, sort it out now, for example by allowing network access in the AI tool, not after something has been ordered. The code stays unchanged.
-* **Phone and browser** are checked by the AI only at question 3, because they only matter for one of the two options there. Nothing is ordered before the interview anyway.
+* **Phone and browser** are checked by the AI only at question 2, because they only matter for one of the two options there. Nothing is ordered before the interview anyway.
 
 ---
 
@@ -59,7 +59,7 @@ Every question follows the same pattern:
 
 Tell the user the effort together with the option, so that they know while answering whether it is a setting or a rebuild. Removing a feature is usually medium, not low: it hangs together with the app, the server, the watchdog and the yearly check.
 
-"How it is built" always assumes the delivered design, including option 2 of question 3 (key only on your own devices). If the user picks option 1 there, some statements in later questions no longer hold, above all who can read what. The AI points this out at the questions concerned.
+"How it is built" always assumes the delivered design, including option 2 of question 2 (key only on your own devices). If the user picks option 1 there, some statements in later questions no longer hold, above all who can read what. The AI points this out at the questions concerned.
 
 The app is in German. Button and menu names are quoted here in German, as the user will see them.
 
@@ -78,26 +78,9 @@ The app is in German. Button and menu names are quoted here in German, as the us
     * Pro: completely separate and private.
     * Con: double cost and double setup.
 * **How it is built:** A. There is no registration, only the one account from the setup.
-* **For the AI:** B needs no code change. At the later questions, point out what B means there: at question 3 both phones get unlocked; at question 9 every opening counts as a sign of life, no matter by whom, and there is only one emergency folder. Several separate accounts on one server are not in the code and would be a fundamental rebuild (effort: very high): key, stamp, dead man's switch, mail import, reminders and watchdog are designed for one account. If someone wants this, first tell them clearly how much work it is.
+* **For the AI:** B needs no code change. At the later questions, point out what B means there: at question 2 both phones get unlocked; at question 5 every opening counts as a sign of life, no matter by whom, and there is only one emergency folder. Several separate accounts on one server are not in the code and would be a fundamental rebuild (effort: very high): key, stamp, dead man's switch, mail import, reminders and watchdog are designed for one account. If someone wants this, first tell them clearly how much work it is.
 
-### 2\. Design
-
-* **What it is about:** How the app looks (colors, layout, logo).
-* **Options:**
-
-  * A) Keep it as it is (recommended). The pictures below show the current state.
-  * B) Own colors and/or own logo. Layout and operation stay the same. *Effort: low.*
-  * C) A completely own design. *Effort: high.*
-* **How it is built:** One design, light and dark. Logo files in `Logo/`, built in via `web/public`.
-* **For the AI:** For B only swap colors and logo files, do not rebuild the layout. For C point out the considerable extra work.
-* **Pictures** (made-up sample letters, folder `pics/` next to this file). They show the app in German, as it is delivered; question 4 settles the language. **For the AI:** Before the user decides, open `pics/gallery.html` in their browser (all seven pictures on one page; on Windows e.g. `start Docs\pics\gallery.html`). Pictures and links in the chat often do not show.
-
-  * Home page on a computer, light and dark: ![Home page on a computer, light](pics/pc-home-light.png) ![Home page on a computer, dark](pics/pc-home-dark.png)
-  * A letter on a computer: ![Letter page on a computer](pics/pc-letter.png)
-  * Settings on a computer: ![Settings on a computer](pics/pc-settings.png)
-  * On a phone, home page light and dark, a letter: ![Home page on a phone, light](pics/phone-home-light.png) ![Home page on a phone, dark](pics/phone-home-dark.png) ![Letter page on a phone](pics/phone-letter.png)
-
-### 3\. The big security question: where is the key?
+### 2\. The big security question: where is the key?
 
 * **What it is about:** The letters are stored locked on the server. The question is who has the key. First the terms that come up (the German name in the app in brackets):
 
@@ -112,7 +95,7 @@ The app is in German. Button and menu names are quoted here in German, as the us
   * Con: whoever takes over the server (burglar, provider, authorities) can read all letters. Encryption then only protects against stolen hard disks.
 * **Option 2: key only on your own devices (as built, recommended)**
 
-  * Pro: the server only sees locked gibberish. Readable are only title and deadline (for reminders) and, for those who use it, the emergency folder for trusted people (comes up in question 9). Even whoever takes over the server cannot get to the letters. A cracked password alone opens nothing.
+  * Pro: the server only sees locked gibberish. Readable are only title and deadline (for reminders), whether a letter is marked strictly confidential (comes up in question 3) and, for those who use it, the emergency folder for trusted people (comes up in question 5). Even whoever takes over the server cannot get to the letters. A cracked password alone opens nothing.
   * Nothing is missing in daily use: "Passwort vergessen" (forgot password) exists, the server stores forwarded emails locked, and the AI reads them automatically as soon as the app is opened.
   * Con: a little more handling. When opening, one Face ID or Windows Hello. Further devices are unlocked by QR code or emergency code. The emergency code must be kept safe. **To be honest:** if all devices are gone **and** the emergency code is lost, everything is lost, and the backup can no longer be opened either.
 * **How it is built:** Option 2.
@@ -121,7 +104,169 @@ The app is in German. Button and menu names are quoted here in German, as the us
 
   * **For the AI:** Ask which devices the user wants to use for Vaulty (phone, computer, browser, rough version). Check with current information whether passkeys with the "PRF" extension work there, because this keeps changing. If the main device cannot do it, sort that out before anything is ordered. The real test is only possible after the setup, because passkeys need HTTPS. The app then says itself when a device cannot do it.
 
-### 4\. Language of the app
+### 3\. AI: with or without, and redacting
+
+* **What it is about:** The AI reads every letter and fills in title, sender, folder, deadline, important details and keywords. It also answers questions ("Vaulty fragen", ask Vaulty). For this the device sends the letter to the AI provider: when filing, again with "Neu lesen" (read again), and with every question in "Vaulty fragen" the read-out text and details of the matching letters. This is the **knowingly accepted privacy weakness**: the provider sees the letters. For letters with secrets in them (a PIN, a password, an activation code) there is redacting ("Schwärzen"): the user blacks out the secret spots, and the AI only gets the blacked-out copy. The normal search runs on the device and never asks the AI.
+* **Options:**
+
+  * A) With AI and redacting (as built, recommended). The user picks the provider and model; the table below shows what has been tried so far. Redacting is only used where the user switches it on for a letter; every other letter is read as usual.
+
+    * Pro: every letter is read without any extra step, "Vaulty fragen" knows everything. Secrets that the user blacks out never reach the provider.
+    * Con: redacting is manual work: thinking of it when filing and marking the spots. Whatever is not blacked out goes to the provider.
+  * B) With AI, without redacting. The app loses the redacting. *Effort: medium.*
+
+    * Pro: a slightly simpler app, one checkbox and one screen fewer.
+    * Con: every letter goes to the provider completely, PINs and passwords included.
+  * C) Without AI. *Effort: medium.*
+
+    * Pro: no letter ever goes to a provider, no AI account and no AI costs.
+    * Con: these go away: automatic reading and filing, keywords for the search, "Vaulty fragen" (questions in plain sentences) and redacting. Every letter has to be filled in completely by hand.
+* **How redacting works** (option A; explain it to the user in a few sentences):
+
+  * When adding a letter, the user ticks "Streng vertraulich" (strictly confidential); later it can also be switched on under "Bearbeiten" (edit). The letter then waits ("Wartet aufs Schwärzen"), the AI does not read it yet.
+  * On every page the user draws black boxes over the secret spots, on the phone with a finger (two fingers zoom). In a forwarded email the user selects the text and taps "Schwärzen". After "Fertig" (done) the AI reads the letter.
+  * The AI only gets a copy with the boxes burned in. The original stays complete in the vault and is shown, downloaded and printed as it is. Where a detail lies under a box, the AI leaves the value open and the letter shows "eintragen" (enter) to type it in by hand. Spots blacked out in an email's text come back with their real value by themselves.
+  * Details like PIN, password or code are secret (red lock), on every letter, redacted or not; the lock can be switched on or off by hand under "Bearbeiten". "Vaulty fragen" sends a placeholder instead of a secret value and puts the real value back into the answer. The title, which the server sees, never contains it. The normal search on the device finds it.
+  * Emails: a second keyword in the subject (setting "Streng vertrauliche Mails" under the mail import, question 6) makes a forwarded email wait for redacting instead of being read right away. All other emails are read as usual.
+  * Honest limits: only what the user blacks out is protected; Vaulty deliberately does not search for PINs by itself, because a search that misses one gives a false sense of safety. A letter that was read before it was made strictly confidential has already been seen by the AI once. For a letter without redacting, "Neu lesen" sends the letter including its secrets to the AI again; Vaulty says so before.
+* **Models tried so far** (for A and B). 30.11.2026: three made-up letters, still with an earlier, less precise version of the reading instructions, the rental contract also read five times in a row. 13.12.2026: ten real letters with the current instructions (contracts with small print, a PIN letter, an invoice, phone photos). Cost per page, rounded: measured for luna in daily use (a 4-page insurance contract with 1.5 pages of terms: 0.37 cent), for the others scaled from their list prices.
+
+|Model|Accuracy|Cost per page|Time per letter|Servers|
+|-|-|-|-|-|
+|OpenAI `gpt-6-luna`|All deadlines right, including the two hard cases (notice period only in the small print, withdrawal period to be ignored). Once one character missing in a 10-character activation code. Keeps to the fixed patterns.|about 0.1 cent|3–10 s|USA|
+|OpenAI `gpt-6.1-terra`|No wrong deadline, found the most details, the same result in all five repeated reads (30.11.).|about 1 cent|8–16 s|USA|
+|Anthropic `claude-haiku-5-5`|Took the start of a rental contract as a deadline, in five of five reads; otherwise the same details as the others (30.11.).|about 0.1 cent|3.5–7 s|USA|
+|Anthropic `claude-sonnet-5-5`|No errors, found more details than luna and gave the best titles (30.11.).|about 2 cents|5–10 s|USA|
+|Mistral Small 4 (`mistral-small-2603`)|Missed the notice period from the small print and took the withdrawal period as a deadline. Codes right. Did not keep to the fixed pattern for the pension statement.|about 0.1–0.15 cent|3–9 s|EU (France)|
+|Mistral Medium 3.5 (`mistral-medium-2604`)|Took the withdrawal period as a deadline, and set a notice date one or two days too late. Codes right. Otherwise close to luna; once an empty title.|about 1–1.5 cents (estimated from the bill)|3–10 s|EU (France)|
+
+* **How it is built:** A. The delivered code uses OpenAI `gpt-6-luna`. Another model or provider is possible (see "For the AI"; another model of the same provider: effort low, another provider: effort medium to high). The device asks the provider directly (the server never sees an open letter). The key is stored locked in the vault. A separate key with a hard spending limit (e.g. $2/month) and only the permissions the app needs (for OpenAI: Chat Completions, and Embeddings for the preselection in "Vaulty fragen"; check exactly during setup). Secret values go to "Vaulty fragen" only as placeholders, on every letter (see "How redacting works"). OpenAI says API data is not used for training but kept for up to 30 days for abuse monitoring; check the current terms of whichever provider is chosen.
+* **What the user needs** (A and B): an API key from the chosen provider. Signing up usually works with an account you already have (e.g. Google). Usage through the key is billed separately from a chat subscription, though: top up credit or add a payment method; a ChatGPT or Claude subscription does not cover it. With normal use this is a few cents a month.
+* **For the AI:**
+
+  * The table is a snapshot, not a recommendation: models change fast, and whoever sets Vaulty up later will find newer versions (and prices). Research what is current, think about what fits this user (above all reliable deadlines, then cost, speed and where the servers are) and suggest models yourself, including ones not in the table, above all newer versions of the tested ones. If the user wants certainty, compare your candidates with real letters (see "Comparing"). Requirements: reads images and PDFs, keeps to a given JSON schema (structured output), allows requests directly from the browser (CORS), and offers embeddings for "Vaulty fragen" (otherwise that preselection has to be rebuilt).
+  * **Comparing:** `web/tools/ai-probe.mjs` sends the same letters with Vaulty's reading instructions to several models and puts the results side by side (how to use it is at the top of the file; it speaks to OpenAI and Mistral, other providers need a small addition). Use letters the user picks, ideally with deadlines, codes and small print. The keys go into `config/` like every secret. The results contain the letters' content: delete them afterwards.
+  * Not worth suggesting (tried on 13.12.2026, no need to tell the user): a separate OCR step before the AI (Mistral's OCR model, then Small or Medium reads the text). It did not read the PIN under the silver hologram of an ID letter and cost 0.5 cents per page.
+  * **Swapping:** another model of the same provider: `AI_MODEL` and the prices in `web/src/ai.ts`. Another provider: rebuild the call in `web/src/ai.ts` (images, PDFs, structured output, embeddings; with other embeddings the fingerprints of letters already stored have to be made again), adapt the Content Security Policy in `pb_hooks/security.pb.js` and the app texts that name OpenAI.
+  * **Redacting (A), how it is built:**
+
+    * The positions of the boxes are stored locked in the letter, as a share of the page size. There is no second, redacted copy: "Neu lesen" and "Erneut versuchen" (try again) burn the same boxes in again.
+    * A strictly confidential letter goes to the AI only as JPEG pages drawn on the device (photos, PDF pages with PDF.js), also pages without a box, never as the file itself: a PDF can hold more than what is visible (text layer, embedded files, form fields), a photo its EXIF data. Word, Excel and text attachments of such a letter do not go to the AI at all. Marked spots in an email's subject and text are replaced by "[geschwärzt n]" before sending; the AI names them that way in the details, and the device puts the real text back.
+    * The server knows two things about it: the flag `confidential` and the state `waiting` (in `ai_status`). It keeps a strictly confidential letter waiting when it is created, when the flag is set and with every new page, whatever the device sends. This is an exception to "the server only sees title and deadline"; the flag says no more than the title does anyway.
+    * Strictly confidential letters are deliberately not put into "Mit Codes" (with codes) automatically; the AI sets it as before when it sees a code.
+    * Code: `web/src/redact-pure.ts` and `redact.ts` (boxes, burning in), `text-redact.ts` (marked email text), the branch in `readWithAi` (`ai.ts`), the lock in `read-letter.ts`, `isConfidential` in `letters.ts`, the marking screen `views/mark.ts`, the red frames in the email view `mail-frames.ts`, the checkbox in `views/add.ts` and `views/edit.ts`. Secret details: `secret-mask.ts`, `isSecretFact` and `keepSecrets` in `letter.ts`, the use in `ask.ts`. Email keyword: field `vaults.mail_secret` (`mail-split-store.ts`, `mail-import.ts`). Server: rules in `pb_hooks/stempel.pb.js`, migrations `1764603400` (waiting), `1764603500` (confidential), `1764603600` (email keyword). Tests: `web/test/redact.test.ts`, `text-redact.test.ts`, `secrets.test.ts`.
+  * **B (without redacting):** remove the checkbox "Streng vertraulich" (adding a letter and "Bearbeiten"), the marking screen, the redacting branch when reading, the red symbol and hints, the red frames and the email keyword for strictly confidential emails, with their tests. **Keep the secret details** (red lock, placeholders in "Vaulty fragen", no secrets in the title): they work on every letter and do not depend on redacting. The server parts (field `confidential`, state `waiting`, field `mail_secret` and their rules) may stay: without the app nothing sets them, and removing them means changing the stamp rules and their tests.
+  * **C (without AI):** remove buttons and hints around the AI, open the form directly when filing, remove "Vaulty fragen" and the AI key in the settings. Redacting goes too, as in B. Questions 11 and 12 drop out. "Mit Codes" is then only set by hand, the suggestions for the emergency folder (question 5) only contain what was typed in, and imported emails (question 6) arrive as unread letters.
+
+### 4\. Backup: yes or no?
+
+* **What it is about:** Without a backup, everything is gone if the server breaks or is cancelled.
+* **Options:**
+
+  * A) Yes (**clear recommendation**). Every night a locked box goes to a storage provider and is protected against deletion for 30 days. Even whoever takes over the server cannot delete it. With option 2 of question 2 they cannot open it either; only your own key or the emergency code can.
+  * B) No. It is not built in at all. *Effort: medium.*
+* **How it is built:** A, at OVHcloud in Frankfurt (deliberately not a US company). Once switched on, there is deliberately no off switch: an intruder could otherwise first stop the backups and then delete everything. The provider is interchangeable; that is pure server work, the app stays the same (effort: low).
+* **For the AI:** Provider and retention are set in `server/tresor-backup`. After the setup, do one real restore (`web/tools/restore.ts`), and only then set the lock to 30 days. For B remove: the backup script with its timer, the backup page in the app (`web/src/backup-status.ts`, `pb_hooks/backup.pb.js`), the backup check in the watchdog and the item in the yearly check. Say clearly beforehand that without a backup a server failure costs everything.
+
+### 5\. Emergency folder and dead man's switch: yes or no?
+
+* **What it is about:** If the owner is gone for a long time (illness, death), trusted people automatically receive an emergency folder (Notfallmappe) by email, with the owner's own instructions and a list of the running contracts. They do not get the vault itself (with option 2 of question 2). The part that notices that someone has been gone for a long time is called the dead man's switch (Totmannschalter).
+* **Options:**
+
+  * A) Yes (as built). It gets built in and can be switched on and off in the app at any time. Trusted people (up to 5) and the email text are entered there. The AI only asks whether the schedule fits (a different schedule: effort low).
+  * B) No. It is not built in at all. *Effort: medium.*
+* **How it is built:** Every opening of the app counts as a sign of life. After 60 days without a sign of life, the first check comes: "Bist du noch da?" (are you still there?). Three more follow at weekly intervals. After 88 days in total the folder goes out. It contains the owner's own instructions and a list of contracts, insurances and banks, each with customer, contract or policy numbers, for example "Vodafone, Kundennr. 12345678". Never original letters, PINs, passwords, IBANs or account numbers: the server refuses bank details in the folder. Vaulty suggests entries from the stored letters, the owner decides what goes in. There is a test mode with hours instead of days.
+* **With a shared vault (question 1, B):** every opening counts, no matter by whom. The folder therefore only goes out when both have been gone for a long time, and there is only one shared folder.
+* **For the AI:** With option 2 of question 2 the server cannot give the trusted people anything from the letters, only the folder. With option 1, emergency access to the whole vault would also be conceivable; that is not built and belongs to the new design. The suggestions come from the details the AI read out of the letters; with option C of question 3 they only contain what was typed in by hand. A different schedule is set in `server/tresor-totmann`. The template for the email text is in `server/tresor-notfall-mail.txt`. For B remove everything: the emergency folder area in the app (`web/src/views/notfall.ts`, `notfall.ts`, `mappe.ts`), the sign of life, the hooks (`pb_hooks/notfall.pb.js`, `lib/notfall.js`), the server script with its timer, the checks in the watchdog and the item in the yearly check.
+
+### 6\. Mail import: yes or no?
+
+* **What it is about:** Many invoices and contracts arrive by email today. With the mail import you simply forward them to the vault's address.
+* **Options:**
+
+  * A) Yes. It gets built in and can be switched on and off in the app. Forwarded emails land in the vault including attachments and are read there like a letter.
+  * B) No. It is not built in at all; letters only come in by photo or file upload. *Effort: medium.*
+* **How it is built:** A. The server stores the emails locked, the AI reads them at the next opening of the app (with option 1 of question 2 the server could have them read right away; that is not built). Only emails from previously entered own addresses with a valid signature are accepted. Emails from other senders or without a valid signature end up in the folder "Vaulty-abgelehnt" (rejected). At most 20 emails per day become letters: a brake against forwarding loops and a hijacked mailbox. Whatever is over the limit is not rejected, it waits in the mailbox until the next day. The limit is `DAILY_IMPORTS` in `server/tresor-mail` (another number: effort low).
+* **For the AI:** Needs IMAP access to the domain's mailbox and the service `server/tresor-mail.service`. With option A of question 3, a second keyword in the subject (setting "Streng vertrauliche Mails", off by default) makes an email wait for redacting; with option B that setting goes away. With option C of question 3 they arrive as unread letters and are filled in by hand. For B remove: the service, the mail import area in the settings, the filing of imported emails in the app and the mail import checks in the watchdog.
+
+### 7\. Watchdog: yes or no?
+
+* **What it is about:** The server checks itself every hour and sends an email if something is wrong.
+* **Options:**
+
+  * A) Yes (as built, recommended). Two optional additions from outside, both free:
+    * healthchecks.io reports when the server fails completely and cannot send anything itself.
+    * The outside watchdog on GitHub loads the app from the server once a day and compares it with the code in the user's own private GitHub repository. It notices a changed app even if someone who took over the server has switched off the watchdog there. Needs a free GitHub account. *Effort: low.*
+  * B) No. It is not built in at all. *Effort: low.*
+* **How it is built:** A, with healthchecks.io and the outside watchdog. Reported are, for example: SSH sign-in, changed app files, a missing backup, missing updates, an expiring certificate, a full disk. Email only on problems, otherwise silence. The outside watchdog sends GitHub's email about a failed run when a file or the security headers differ or the server does not answer.
+* **For the AI:** After every deployment run `tresor-wachhund --accept`, otherwise an alarm comes (see part 4). For B leave out the script and the timer. Then nobody reports when backup, reminders or the dead man's switch silently fail.
+  * **Outside watchdog:** `.github/workflows/outside-watchdog.yml` is delivered. It only runs where the repository variable `VAULTY_SITE` is set, so it stays idle in the public Vaulty repository and in any copy without it. Setup in 4.11, the rule for deploying in 6.3. A clever attacker could show GitHub the original files and the user's devices changed ones: it is a second hurdle, not a proof. Without it, leave the file in place and simply do not set the variable.
+
+### 8\. Yearly check: yes or no?
+
+* **What it is about:** An email once a year on the day of the setup ("Vaulty-TÜV", named after the German vehicle inspection), with a checklist: try the emergency code, run the dead man's switch in test mode, restore once from the backup, check that server, domain and backup are paid.
+* **Options:** A) Yes (as built, recommended). B) No, it is not built in at all (effort: low).
+* **For the AI:** Runs in `server/tresor-erinnerung`. For B remove the yearly part there and its display in the settings. For A adapt the checklist to the other answers (without dead man's switch or backup those items go away).
+
+### 9\. Self-destruct: yes or no?
+
+* **What it is about:** A button in the app that deletes everything immediately and irrevocably in an emergency.
+* **Options:**
+
+  * A) No (as built, recommended).
+  * B) Yes. It gets newly built; then immediate deletion is the top priority, even above the safety of the backup. *Effort: high.*
+* **How it is built:** A, because a button achieves nothing:
+
+  * The backups are protected against deletion for 30 days. Destroying everything within seconds is therefore impossible anyway, and exactly this lock protects against an intruder deleting everything.
+  * Every emergency already has a way: device stolen → remove it in the settings. Password leaked → change it. Emergency code leaked → create a new one.
+  * Anyone who really wants to make everything unreadable at once destroys the emergency code and deletes the passkeys (only with option 2 of question 2). Then everything is locked gibberish, only titles and deadlines stay readable.
+  * To end it slowly, it is enough to cancel the server, the domain and the backup service. The guide for that is in `Docs/CLOSING-THE-VAULT.md`, deliberately not in the app.
+* **For the AI:** With option 1 of question 2 the route via emergency code and passkeys does not exist; then weigh the question anew with the user. B is a new build. First clarify what gets deleted: letters, the vault entry including the emergency copy, devices, backups. Do not offer a variant that deletes only the server and keeps the backups: the backup brings everything back, so the button would achieve nothing. If the backups should go immediately too, leave out the deletion lock at the storage provider; then the backup no longer protects against an intruder deleting everything. An existing COMPLIANCE lock cannot be shortened afterwards. Make the button work only with the stamp and several confirmations, and the watchdog must report it.
+
+### 10\. The fixed folders
+
+* **What it is about:** Every letter is in exactly one fixed folder. The AI picks it while reading.
+* **How it is built:** 10 fixed folders: Verträge (contracts), Versicherung (insurance), Bank, Beruf (job), Steuer (tax), Wohnung (housing), Gesundheit (health), Ausweise (IDs), Rechnungen (invoices; meant for invoices one receives), Sonstiges (other). In addition the filter "Mit Codes" (with codes, not a folder of its own) and any number of **own folders** (e.g. "Umzug 2026"); a letter can be in several own folders.
+* **Options:**
+
+  * A) Keep them (recommended). Personal needs can be met with own folders, without any rebuild.
+  * B) Rename, add or remove fixed folders. *Effort: low to medium.*
+  * **For the AI:** Careful with B. The suggestions for the list in the emergency folder come from **Verträge, Versicherung and Bank**. Do not rename or remove these three without adapting the emergency folder too (`web/src/notfall.ts`, `mappe.ts`). The folders are also listed in the reading instructions `pb_hooks/lib/reader.js`.
+* **Extra question, borderline cases:** Some documents fit two folders. Where should they go? Examples: Lohnsteuerbescheinigung, the annual wage tax certificate (job or tax), Sozialversicherungsmeldung, the social security notice (job or insurance), ongoing phone and electricity bills (contracts or invoices).
+
+  * A) Decide now. The answers go into the reading instructions (effort: low). How it is built: Lohnsteuerbescheinigung to tax (you need it for the tax return), Sozialversicherungsmeldung to insurance, ongoing bills to invoices.
+  * B) Let the AI decide. Anyone who wants something different later writes it in the app into the free-text field "Eigene Anweisungen" (own instructions for the AI; Einstellungen, KI-Support), without any code change. Point this out in the interview.
+
+### 11\. Small print: should the AI read everything?
+
+* **Only with AI** (question 3, A or B); with option C skip this question.
+* **What it is about:** Many contracts have pages of terms and conditions, privacy notices and cancellation policies. If the AI reads all of that, a lot of clutter ends up in the details and in the search.
+* **Options:**
+
+  * A) Skip the small print and only pull out what matters (as built, recommended).
+  * B) Read everything completely and store it as searchable text. *Effort: low.*
+* **How it is built:** A. The AI ignores standard texts (terms and conditions, privacy, cancellation, product information sheets). The recognized text only contains a line like "[AGB nicht abgeschrieben]". **Exception:** term, renewal, notice period and the price after a discount period ("from month 13") are taken from the small print if the contract itself says nothing about them. If the two contradict each other, the contract wins (German law, § 309 No. 9 BGB). "Catches" such as data selling or liability stay out, there is no lawyer mode. The AI gets at most the first 20 pages of a PDF, the original stays complete.
+* **For the AI:** The rule is in `pb_hooks/lib/reader.js`. It follows German law; if the user lives elsewhere (question 13), it is adapted to that country. For B replace the exception rule there and check the limits with long contracts (cost, text length in `web/src/ai-limits.ts`).
+
+### 12\. Patterns for recurring letters
+
+* **Only with AI** (question 3, A or B); with option C skip this question.
+* **What it is about (briefly):** Should the AI keep to a fixed pattern for title and date for recurring letters such as payslips or annual wage tax certificates? If so, which?
+* **Note at this point:** The finished app also has a free-text field for own instructions to the AI (Einstellungen → KI-Support). Whatever is not decided here can be added there later.
+* **How it is built:** fixed patterns for payslip, annual wage tax certificate, social security notice, tax assessment, pension statement, service charge statement and insurance premium invoice, plus rental contract, fixed in the reading instructions `pb_hooks/lib/reader.js` (the list there, with examples, is what you show the user). Own instructions in the app take precedence.
+* **For the AI:** Swap different patterns in the reading instructions, do not write them into the free-text field (effort: low).
+
+### 13\. Which country do you live in?
+
+* **What it is about:** Vaulty is tailored to Germany. The reading instructions know German letters (Lohnsteuerbescheinigung, Sozialversicherungsmeldung, Steuerbescheid), the fixed folders fit the German system, and for small print a rule from German law applies (question 11). Then there is the time of day at which emails and the backup run.
+* **Options:**
+
+  * A) Germany: keep it as it is.
+  * B) Another country: the AI adapts the reading instructions to the country. *Effort: low to medium.*
+* **How it is built:** Germany, German time (deadline reminders at 7 am, backup at 3 am).
+* **For the AI:** For B adapt the German examples, the patterns for recurring letters (question 12) and the small-print rule in `pb_hooks/lib/reader.js` to the country, check the fixed folders (question 10) and set the server's time zone to the country.
+
+### 14\. Language of the app
 
 * **What it is about:** The app is entirely in German.
 * **Options:**
@@ -139,162 +284,26 @@ The app is in German. Button and menu names are quoted here in German, as the us
   * the folder names
   * the tests, which check German texts in many places (`cd web; npm test`)
 
-  Language is separate from country (question 5): in Austria the language stays, but the rules change.
+  Language is separate from country (question 13): in Austria the language stays, but the rules change.
 
-  The language of the app is also separate from the language of the letters. If the letters stay German, the titles, keywords and patterns (question 15) the AI writes and the filler words of the search should stay German too, otherwise the search no longer matches the letters; only change the instructions in `reader.js` that concern the app. Ask the user about this. The same goes for the emergency mail (question 9): the trusted people may read a different language than the user.
+  The language of the app is also separate from the language of the letters. If the letters stay German, the titles, keywords and patterns (question 12) the AI writes and the filler words of the search should stay German too, otherwise the search no longer matches the letters; only change the instructions in `reader.js` that concern the app. Ask the user about this. The same goes for the emergency mail (question 5): the trusted people may read a different language than the user.
 
-### 5\. Which country do you live in?
+### 15\. Design
 
-* **What it is about:** Vaulty is tailored to Germany. The reading instructions know German letters (Lohnsteuerbescheinigung, Sozialversicherungsmeldung, Steuerbescheid), the fixed folders fit the German system, and for small print a rule from German law applies (question 7). Then there is the time of day at which emails and the backup run.
+* **What it is about:** How the app looks (colors, layout, logo).
 * **Options:**
 
-  * A) Germany: keep it as it is.
-  * B) Another country: the AI adapts the reading instructions to the country. *Effort: low to medium.*
-* **How it is built:** Germany, German time (deadline reminders at 7 am, backup at 3 am).
-* **For the AI:** For B adapt the German examples, the patterns for recurring letters (question 15) and the small-print rule in `pb_hooks/lib/reader.js` to the country, check the fixed folders (question 8) and set the server's time zone to the country.
+  * A) Keep it as it is (recommended). The pictures below show the current state.
+  * B) Own colors and/or own logo. Layout and operation stay the same. *Effort: low.*
+  * C) A completely own design. *Effort: high.*
+* **How it is built:** One design, light and dark. Logo files in `Logo/`, built in via `web/public`.
+* **For the AI:** For B only swap colors and logo files, do not rebuild the layout. For C point out the considerable extra work.
+* **Pictures** (made-up sample letters, folder `pics/` next to this file). They show the app in German, as it is delivered; question 14 settles the language. **For the AI:** Before the user decides, open `pics/gallery.html` in their browser (all seven pictures on one page; on Windows e.g. `start Docs\pics\gallery.html`). Pictures and links in the chat often do not show.
 
-### 6\. AI: with or without?
-
-* **What it is about:** The AI reads every letter and fills in title, sender, folder, deadline, important details and keywords. It also answers questions ("Vaulty fragen", ask Vaulty). For this the device sends the letter to the AI provider: when filing, again with "Neu lesen" (read again), and with every question in "Vaulty fragen" the read-out text and details of the matching letters. This is the **knowingly accepted privacy weakness**: the provider sees the letters, including any codes and passwords in them. The normal search runs on the device and never asks the AI.
-* **Options:**
-
-  * A) With AI (as built, recommended). The user picks the provider and model; the table below shows what has been tried so far.
-
-    * Pro: every letter is read without any extra step, "Vaulty fragen" knows everything.
-    * Con: privacy. Everything in the letters goes to the provider, PINs and passwords included.
-  * B) With AI, but chosen letters can be redacted ("schwärzen") first. When filing, the user marks secret spots (a PIN, a password) on the picture. The AI only gets the blacked-out copy, the original stays locked in the vault. *Effort: high.*
-
-    * Pro: the marked secrets never reach the provider, the rest of the letter is read as usual.
-    * Con: more manual work in daily use: thinking of it before filing, marking, and typing the secret value into the details by hand if it should be findable.
-  * C) Without AI. *Effort: medium.*
-
-    * Pro: no letter ever goes to a provider, no AI account and no AI costs.
-    * Con: these go away: automatic reading and filing, keywords for the search and "Vaulty fragen" (questions in plain sentences). Every letter has to be filled in completely by hand.
-* **Models tried so far** (for A and B). 30.11.2026: three made-up letters, still with an earlier, less precise version of the reading instructions, the rental contract also read five times in a row. 13.12.2026: ten real letters with the current instructions (contracts with small print, a PIN letter, an invoice, phone photos). Cost per page, rounded: measured for luna in daily use (a 4-page insurance contract with 1.5 pages of terms: 0.37 cent), for the others scaled from their list prices.
-
-|Model|Accuracy|Cost per page|Time per letter|Servers|
-|-|-|-|-|-|
-|OpenAI `gpt-6-luna`|All deadlines right, including the two hard cases (notice period only in the small print, withdrawal period to be ignored). Once one character missing in a 10-character activation code. Keeps to the fixed patterns.|about 0.1 cent|3–10 s|USA|
-|OpenAI `gpt-6.1-terra`|No wrong deadline, found the most details, the same result in all five repeated reads (30.11.).|about 1 cent|8–16 s|USA|
-|Anthropic `claude-haiku-5-5`|Took the start of a rental contract as a deadline, in five of five reads; otherwise the same details as the others (30.11.).|about 0.1 cent|3.5–7 s|USA|
-|Anthropic `claude-sonnet-5-5`|No errors, found more details than luna and gave the best titles (30.11.).|about 2 cents|5–10 s|USA|
-|Mistral Small 4 (`mistral-small-2603`)|Missed the notice period from the small print and took the withdrawal period as a deadline. Codes right. Did not keep to the fixed pattern for the pension statement.|about 0.1–0.15 cent|3–9 s|EU (France)|
-|Mistral Medium 3.5 (`mistral-medium-2604`)|Took the withdrawal period as a deadline, and set a notice date one or two days too late. Codes right. Otherwise close to luna; once an empty title.|about 1–1.5 cents (estimated from the bill)|3–10 s|EU (France)|
-
-* **How it is built:** A. The delivered code uses OpenAI `gpt-6-luna`. Another model or provider is possible (see "For the AI"; another model of the same provider: effort low, another provider: effort medium to high). The device asks the provider directly (the server never sees an open letter). The key is stored locked in the vault. A separate key with a hard spending limit (e.g. $2/month) and only the permissions the app needs (for OpenAI: Chat Completions, and Embeddings for the preselection in "Vaulty fragen"; check exactly during setup). Codes are deliberately not filtered out in "Vaulty fragen", because with A the provider knows them from reading anyway (with B this no longer holds, see "For the AI"). OpenAI says API data is not used for training but kept for up to 30 days for abuse monitoring; check the current terms of whichever provider is chosen.
-* **What the user needs** (A and B): an API key from the chosen provider. Signing up usually works with an account you already have (e.g. Google). Usage through the key is billed separately from a chat subscription, though: top up credit or add a payment method; a ChatGPT or Claude subscription does not cover it. With normal use this is a few cents a month.
-* **For the AI:**
-
-  * The table is a snapshot, not a recommendation: models change fast, and whoever sets Vaulty up later will find newer versions (and prices). Research what is current, think about what fits this user (above all reliable deadlines, then cost, speed and where the servers are) and suggest models yourself, including ones not in the table, above all newer versions of the tested ones. If the user wants certainty, compare your candidates with real letters (see "Comparing"). Requirements: reads images and PDFs, keeps to a given JSON schema (structured output), allows requests directly from the browser (CORS), and offers embeddings for "Vaulty fragen" (otherwise that preselection has to be rebuilt).
-  * **Comparing:** `web/tools/ai-probe.mjs` sends the same letters with Vaulty's reading instructions to several models and puts the results side by side (how to use it is at the top of the file; it speaks to OpenAI and Mistral, other providers need a small addition). Use letters the user picks, ideally with deadlines, codes and small print. The keys go into `config/` like every secret. The results contain the letters' content: delete them afterwards.
-  * Not worth suggesting (tried on 13.12.2026, no need to tell the user): a separate OCR step before the AI (Mistral's OCR model, then Small or Medium reads the text). It did not read the PIN under the silver hologram of an ID letter and cost 0.5 cents per page.
-  * **Swapping:** another model of the same provider: `AI_MODEL` and the prices in `web/src/ai.ts`. Another provider: rebuild the call in `web/src/ai.ts` (images, PDFs, structured output, embeddings; with other embeddings the fingerprints of letters already stored have to be made again), adapt the Content Security Policy in `pb_hooks/security.pb.js` and the app texts that name OpenAI.
-  * **B (redacting)** is a new feature. What must hold:
-
-    * The blacking out is burned into the picture. For PDFs, the pages concerned go to the AI as images: a black box over a PDF page leaves the text underneath readable.
-    * The redacted copy is stored locked next to the original, so that "Neu lesen" uses exactly this copy again.
-    * Marked secrets never reach the provider by any route. The AI returns text and details only from the redacted copy. Values the user types into the details by hand (e.g. the PIN) are marked as secret and kept out of "Vaulty fragen" (it sends text and details of the matching letters with every question) and out of the fingerprints for its preselection (embeddings). They stay findable through the normal search on the device.
-    * The marking sets the filter "Mit Codes" (with codes), because the AI no longer sees the code.
-    * Mail import (question 11): forwarded emails wait for the user's release instead of being read automatically.
-  * **C (without AI):** remove buttons and hints around the AI, open the form directly when filing, remove "Vaulty fragen" and the AI key in the settings. Questions 7 and 15 drop out. "Mit Codes" is then only set by hand, the suggestions for the emergency folder (question 9) only contain what was typed in, and imported emails (question 11) arrive as unread letters.
-
-### 7\. Small print: should the AI read everything?
-
-* **Only with AI** (question 6, A or B); with option C skip this question.
-* **What it is about:** Many contracts have pages of terms and conditions, privacy notices and cancellation policies. If the AI reads all of that, a lot of clutter ends up in the details and in the search.
-* **Options:**
-
-  * A) Skip the small print and only pull out what matters (as built, recommended).
-  * B) Read everything completely and store it as searchable text. *Effort: low.*
-* **How it is built:** A. The AI ignores standard texts (terms and conditions, privacy, cancellation, product information sheets). The recognized text only contains a line like "[AGB nicht abgeschrieben]". **Exception:** term, renewal, notice period and the price after a discount period ("from month 13") are taken from the small print if the contract itself says nothing about them. If the two contradict each other, the contract wins (German law, § 309 No. 9 BGB). "Catches" such as data selling or liability stay out, there is no lawyer mode. The AI gets at most the first 20 pages of a PDF, the original stays complete.
-* **For the AI:** The rule is in `pb_hooks/lib/reader.js`. For B replace the exception rule there and check the limits with long contracts (cost, text length in `web/src/ai-limits.ts`).
-
-### 8\. The fixed folders
-
-* **What it is about:** Every letter is in exactly one fixed folder. The AI picks it while reading.
-* **How it is built:** 10 fixed folders: Verträge (contracts), Versicherung (insurance), Bank, Beruf (job), Steuer (tax), Wohnung (housing), Gesundheit (health), Ausweise (IDs), Rechnungen (invoices; meant for invoices one receives), Sonstiges (other). In addition the filter "Mit Codes" (with codes, not a folder of its own) and any number of **own folders** (e.g. "Umzug 2026"); a letter can be in several own folders.
-* **Options:**
-
-  * A) Keep them (recommended). Personal needs can be met with own folders, without any rebuild.
-  * B) Rename, add or remove fixed folders. *Effort: low to medium.*
-  * **For the AI:** Careful with B. The suggestions for the list in the emergency folder come from **Verträge, Versicherung and Bank**. Do not rename or remove these three without adapting the emergency folder too (`web/src/notfall.ts`, `mappe.ts`). The folders are also listed in the reading instructions `pb_hooks/lib/reader.js`.
-* **Extra question, borderline cases:** Some documents fit two folders. Where should they go? Examples: Lohnsteuerbescheinigung, the annual wage tax certificate (job or tax), Sozialversicherungsmeldung, the social security notice (job or insurance), ongoing phone and electricity bills (contracts or invoices).
-
-  * A) Decide now. The answers go into the reading instructions (effort: low). How it is built: Lohnsteuerbescheinigung to tax (you need it for the tax return), Sozialversicherungsmeldung to insurance, ongoing bills to invoices.
-  * B) Let the AI decide. Anyone who wants something different later writes it in the app into the free-text field "Eigene Anweisungen" (own instructions for the AI; Einstellungen, KI-Support), without any code change. Point this out in the interview.
-
-### 9\. Emergency folder and dead man's switch: yes or no?
-
-* **What it is about:** If the owner is gone for a long time (illness, death), trusted people automatically receive an emergency folder (Notfallmappe) by email, with the owner's own instructions and a list of the running contracts. They do not get the vault itself (with option 2 of question 3). The part that notices that someone has been gone for a long time is called the dead man's switch (Totmannschalter).
-* **Options:**
-
-  * A) Yes (as built). It gets built in and can be switched on and off in the app at any time. Trusted people (up to 5) and the email text are entered there. The AI only asks whether the schedule fits (a different schedule: effort low).
-  * B) No. It is not built in at all. *Effort: medium.*
-* **How it is built:** Every opening of the app counts as a sign of life. After 60 days without a sign of life, the first check comes: "Bist du noch da?" (are you still there?). Three more follow at weekly intervals. After 88 days in total the folder goes out. It contains the owner's own instructions and a list of contracts, insurances and banks, each with customer, contract or policy numbers, for example "Vodafone, Kundennr. 12345678". Never original letters, PINs, passwords, IBANs or account numbers: the server refuses bank details in the folder. Vaulty suggests entries from the stored letters, the owner decides what goes in. There is a test mode with hours instead of days.
-* **With a shared vault (question 1, B):** every opening counts, no matter by whom. The folder therefore only goes out when both have been gone for a long time, and there is only one shared folder.
-* **For the AI:** With option 2 of question 3 the server cannot give the trusted people anything from the letters, only the folder. With option 1, emergency access to the whole vault would also be conceivable; that is not built and belongs to the new design. The suggestions come from the details the AI read out of the letters; with option C of question 6 they only contain what was typed in by hand. A different schedule is set in `server/tresor-totmann`. The template for the email text is in `server/tresor-notfall-mail.txt`. For B remove everything: the emergency folder area in the app (`web/src/views/notfall.ts`, `notfall.ts`, `mappe.ts`), the sign of life, the hooks (`pb_hooks/notfall.pb.js`, `lib/notfall.js`), the server script with its timer, the checks in the watchdog and the item in the yearly check.
-
-### 10\. Backup: yes or no?
-
-* **What it is about:** Without a backup, everything is gone if the server breaks or is cancelled.
-* **Options:**
-
-  * A) Yes (**clear recommendation**). Every night a locked box goes to a storage provider and is protected against deletion for 30 days. Even whoever takes over the server cannot delete it. With option 2 of question 3 they cannot open it either; only your own key or the emergency code can.
-  * B) No. It is not built in at all. *Effort: medium.*
-* **How it is built:** A, at OVHcloud in Frankfurt (deliberately not a US company). Once switched on, there is deliberately no off switch: an intruder could otherwise first stop the backups and then delete everything. The provider is interchangeable; that is pure server work, the app stays the same (effort: low).
-* **For the AI:** Provider and retention are set in `server/tresor-backup`. After the setup, do one real restore (`web/tools/restore.ts`), and only then set the lock to 30 days. For B remove: the backup script with its timer, the backup page in the app (`web/src/backup-status.ts`, `pb_hooks/backup.pb.js`), the backup check in the watchdog and the item in the yearly check. Say clearly beforehand that without a backup a server failure costs everything.
-
-### 11\. Mail import: yes or no?
-
-* **What it is about:** Many invoices and contracts arrive by email today. With the mail import you simply forward them to the vault's address.
-* **Options:**
-
-  * A) Yes. It gets built in and can be switched on and off in the app. Forwarded emails land in the vault including attachments and are read there like a letter.
-  * B) No. It is not built in at all; letters only come in by photo or file upload. *Effort: medium.*
-* **How it is built:** A. The server stores the emails locked, the AI reads them at the next opening of the app (with option 1 of question 3 the server could have them read right away; that is not built). Only emails from previously entered own addresses with a valid signature are accepted. Emails from other senders or without a valid signature end up in the folder "Vaulty-abgelehnt" (rejected). At most 20 emails per day become letters: a brake against forwarding loops and a hijacked mailbox. Whatever is over the limit is not rejected, it waits in the mailbox until the next day. The limit is `DAILY_IMPORTS` in `server/tresor-mail` (another number: effort low).
-* **For the AI:** Needs IMAP access to the domain's mailbox and the service `server/tresor-mail.service`. With option B of question 6 (redacting), forwarded emails must not be read automatically: they wait in the app until the user releases them or redacts them first; that belongs to the B rebuild there. With option C of question 6 they arrive as unread letters and are filled in by hand. For B remove: the service, the mail import area in the settings, the filing of imported emails in the app and the mail import checks in the watchdog.
-
-### 12\. Watchdog: yes or no?
-
-* **What it is about:** The server checks itself every hour and sends an email if something is wrong.
-* **Options:**
-
-  * A) Yes (as built, recommended). Two optional additions from outside, both free:
-    * healthchecks.io reports when the server fails completely and cannot send anything itself.
-    * The outside watchdog on GitHub loads the app from the server once a day and compares it with the code in the user's own private GitHub repository. It notices a changed app even if someone who took over the server has switched off the watchdog there. Needs a free GitHub account. *Effort: low.*
-  * B) No. It is not built in at all. *Effort: low.*
-* **How it is built:** A, with healthchecks.io and the outside watchdog. Reported are, for example: SSH sign-in, changed app files, a missing backup, missing updates, an expiring certificate, a full disk. Email only on problems, otherwise silence. The outside watchdog sends GitHub's email about a failed run when a file or the security headers differ or the server does not answer.
-* **For the AI:** After every deployment run `tresor-wachhund --accept`, otherwise an alarm comes (see part 4). For B leave out the script and the timer. Then nobody reports when backup, reminders or the dead man's switch silently fail.
-  * **Outside watchdog:** `.github/workflows/outside-watchdog.yml` is delivered. It only runs where the repository variable `VAULTY_SITE` is set, so it stays idle in the public Vaulty repository and in any copy without it. Setup in 4.11, the rule for deploying in 6.3. A clever attacker could show GitHub the original files and the user's devices changed ones: it is a second hurdle, not a proof. Without it, leave the file in place and simply do not set the variable.
-
-### 13\. Yearly check: yes or no?
-
-* **What it is about:** An email once a year on the day of the setup ("Vaulty-TÜV", named after the German vehicle inspection), with a checklist: try the emergency code, run the dead man's switch in test mode, restore once from the backup, check that server, domain and backup are paid.
-* **Options:** A) Yes (as built, recommended). B) No, it is not built in at all (effort: low).
-* **For the AI:** Runs in `server/tresor-erinnerung`. For B remove the yearly part there and its display in the settings. For A adapt the checklist to the other answers (without dead man's switch or backup those items go away).
-
-### 14\. Self-destruct: yes or no?
-
-* **What it is about:** A button in the app that deletes everything immediately and irrevocably in an emergency.
-* **Options:**
-
-  * A) No (as built, recommended).
-  * B) Yes. It gets newly built; then immediate deletion is the top priority, even above the safety of the backup. *Effort: high.*
-* **How it is built:** A, because a button achieves nothing:
-
-  * The backups are protected against deletion for 30 days. Destroying everything within seconds is therefore impossible anyway, and exactly this lock protects against an intruder deleting everything.
-  * Every emergency already has a way: device stolen → remove it in the settings. Password leaked → change it. Emergency code leaked → create a new one.
-  * Anyone who really wants to make everything unreadable at once destroys the emergency code and deletes the passkeys (only with option 2 of question 3). Then everything is locked gibberish, only titles and deadlines stay readable.
-  * To end it slowly, it is enough to cancel the server, the domain and the backup service. The guide for that is in `Docs/CLOSING-THE-VAULT.md`, deliberately not in the app.
-* **For the AI:** With option 1 of question 3 the route via emergency code and passkeys does not exist; then weigh the question anew with the user. B is a new build. First clarify what gets deleted: letters, the vault entry including the emergency copy, devices, backups. Do not offer a variant that deletes only the server and keeps the backups: the backup brings everything back, so the button would achieve nothing. If the backups should go immediately too, leave out the deletion lock at the storage provider; then the backup no longer protects against an intruder deleting everything. An existing COMPLIANCE lock cannot be shortened afterwards. Make the button work only with the stamp and several confirmations, and the watchdog must report it.
-
-### 15\. Patterns for recurring letters
-
-* **Only with AI** (question 6, A or B); with option C skip this question.
-* **What it is about (briefly):** Should the AI keep to a fixed pattern for title and date for recurring letters such as payslips or annual wage tax certificates? If so, which?
-* **Note at this point:** The finished app also has a free-text field for own instructions to the AI (Einstellungen → KI-Support). Whatever is not decided here can be added there later.
-* **How it is built:** fixed patterns for payslip, annual wage tax certificate, social security notice, tax assessment, pension statement, service charge statement and insurance premium invoice, plus rental contract, fixed in the reading instructions `pb_hooks/lib/reader.js` (the list there, with examples, is what you show the user). Own instructions in the app take precedence.
-* **For the AI:** Swap different patterns in the reading instructions, do not write them into the free-text field (effort: low).
+  * Home page on a computer, light and dark: ![Home page on a computer, light](pics/pc-home-light.png) ![Home page on a computer, dark](pics/pc-home-dark.png)
+  * A letter on a computer: ![Letter page on a computer](pics/pc-letter.png)
+  * Settings on a computer: ![Settings on a computer](pics/pc-settings.png)
+  * On a phone, home page light and dark, a letter: ![Home page on a phone, light](pics/phone-home-light.png) ![Home page on a phone, dark](pics/phone-home-dark.png) ![Letter page on a phone](pics/phone-letter.png)
 
 ### After the interview
 
@@ -316,10 +325,10 @@ Prices only as a rough guide, as of 12/2026. The table names the recommendation,
 |-|-|-|
 |Domain with mailbox|Address of the app, sender of all emails, mailbox for the mail import|**STRATO E-Mail Starter** (about €1/month for 12 months, .de domain and 1 mailbox included)|
 |Server|The app runs here|**netcup VPS pico** (1 core, 1 GB RAM, 30 GB, Nuremberg, about €2.21/month, 12-month term)|
-|Backup storage (question 10)|Nightly locked backup with deletion lock|**OVHcloud Object Storage**, region Frankfurt (billed by usage, a few cents)|
-|AI provider (question 6, not with C)|Reads the letters, answers questions|the provider chosen in question 6; the delivered code uses the **OpenAI API** (own key with spending limit, a few cents a month)|
-|Outside guard, optional (question 12)|Reports when the server fails completely|**healthchecks.io** (free)|
-|Outside watchdog, optional (question 12)|Compares the app on the server daily with the user's own code|**GitHub** (free account, one private repository)|
+|Backup storage (question 4)|Nightly locked backup with deletion lock|**OVHcloud Object Storage**, region Frankfurt (billed by usage, a few cents)|
+|AI provider (question 3, not with C)|Reads the letters, answers questions|the provider chosen in question 3; the delivered code uses the **OpenAI API** (own key with spending limit, a few cents a month)|
+|Outside guard, optional (question 7)|Reports when the server fails completely|**healthchecks.io** (free)|
+|Outside watchdog, optional (question 7)|Compares the app on the server daily with the user's own code|**GitHub** (free account, one private repository)|
 
 What you usually have already:
 
@@ -340,7 +349,7 @@ Notes:
 
 ## Part 4: Setup step by step
 
-The steps build on each other: keep the order. Every step ends with a check, only then does it go on. Whatever was deselected in questions 9 to 13 is left out of the steps.
+The steps build on each other: keep the order. Every step ends with a check, only then does it go on. Whatever was deselected in questions 4 to 8 is left out of the steps.
 
 The line **"What happens"** is what you tell the user at each step, plus only what they have to do themselves. Everything below it is for you (instruction 8).
 
@@ -387,7 +396,7 @@ The line **"What happens"** is what you tell the user at each step, plus only wh
 * **Firewall on the server** (`nftables`, `/etc/nftables.conf`): incoming only TCP 22, 80, 443 and ping, plus established connections, `lo` and the ICMPv6 that IPv6 needs. When switching it on, set a safety net (the old rules come back by themselves after 3 minutes unless access is confirmed afterwards).
 * **Firewall at the provider**, if there is one: the same three ports. Remove any block on outgoing mail (at netcup "Mail block"), otherwise the server cannot send through port 465.
 * **fail2ban** for SSH: 5 failed attempts in 10 minutes, then 1 hour ban. Repeat offenders (`recidive`): 3 bans in one day, then 1 week. Never permanent. `dbpurgeage = 8d`, so that week-long bans survive a reboot. On Debian 13 the SSH jail needs `backend = systemd` and `journalmatch = _SYSTEMD_UNIT=ssh.service`, otherwise fail2ban sees no failed attempts.
-* **Time zone:** set it to the country from question 5 (`timedatectl set-timezone Europe/Berlin`). The timers run by the server's clock, which on a new server is usually UTC. Otherwise reminders and checks come at the wrong hour.
+* **Time zone:** set it to the country from question 13 (`timedatectl set-timezone Europe/Berlin`). The timers run by the server's clock, which on a new server is usually UTC. Otherwise reminders and checks come at the wrong hour.
 * **Packages:** `sqlite3 msmtp age rclone curl python3-imapclient python3-dkim python3-dnspython fail2ban nftables unattended-upgrades`. Caddy comes from its own package source in 4.6.
 * **Check:** a new SSH connection works, a port like 9999 is not reachable from outside.
 
@@ -434,10 +443,10 @@ The line **"What happens"** is what you tell the user at each step, plus only wh
 **What happens:** Now the user is needed on the phone. They set up their key, write down the emergency code and unlock further devices.
 
 * On the main device open `https://<address>` and sign in. The app guides through key, passkey and emergency code.
-* Write the **emergency code on paper** and keep it safe, never only digitally. Without devices and without this code everything is lost (question 3).
+* Write the **emergency code on paper** and keep it safe, never only digitally. Without devices and without this code everything is lost (question 2).
 * On the phone, add it as a web app to the home screen.
 * Unlock further devices (computer) through "Neues Gerät hinzufügen" (add new device) by QR code.
-* Enter the **AI key** (as delivered: the OpenAI key) in the app under Einstellungen → KI-Support (key with spending limit, question 6; not with option C).
+* Enter the **AI key** (as delivered: the OpenAI key) in the app under Einstellungen → KI-Support (key with spending limit, question 3; not with option C).
 * **Check:** file a real letter. The AI reads it, it opens, also after locking and opening again.
 
 ### 4.9 Backup
@@ -470,7 +479,7 @@ The line **"What happens"** is what you tell the user at each step, plus only wh
 * **Right after that** run `tresor-wachhund --accept`, in the same SSH call. Otherwise the first run reports all app files as changed.
 * **Check:** only now `tresor-wachhund --test` (test email to the sign-in address) and a normal run by hand. healthchecks.io then shows "up".
 * **From now on, every deployment:** stop the service, swap the folders, start the service and `tresor-wachhund --accept`, all in one SSH call (part 6).
-* **Outside watchdog (if chosen in question 12):**
+* **Outside watchdog (if chosen in question 7):**
   * The user creates a free GitHub account, with two-factor authentication: whoever controls this account could make the watchdog accept a changed app. The AI creates a **private** repository there and pushes the Vaulty folder to it, including the built app in `pb_public` (it is not ignored, `config/` is). Check beforehand with `git status` that nothing from `config/` goes along.
   * Set the repository variable `VAULTY_SITE` to `https://<address>` (Settings → Secrets and variables → Actions → Variables, or `gh variable set VAULTY_SITE`).
   * Start the workflow "Outside watchdog" once by hand (Actions tab, or `gh workflow run outside-watchdog.yml`). It must be green and report "Checked N files" for all files in `pb_public`.
@@ -489,7 +498,7 @@ The line **"What happens"** is what you tell the user at each step, plus only wh
 
 **What happens:** At the end everything is checked once from start to finish. Only when every item holds is Vaulty done.
 
-Sections A to C come after step 4.11 and before step 4.12, D after 4.12, E and F at the very end. Whatever was deselected in questions 9 to 13 is left out. At the start, copy the items of this part into `SETUP.md` and tick them off there. If something fails, fix it first, then check the section again. Only tell the user what they have to do or look at themselves, and the result at the end.
+Sections A to C come after step 4.11 and before step 4.12, D after 4.12, E and F at the very end. Whatever was deselected in questions 4 to 8 is left out. At the start, copy the items of this part into `SETUP.md` and tick them off there. If something fails, fix it first, then check the section again. Only tell the user what they have to do or look at themselves, and the result at the end.
 
 ### A. From outside (checked by the AI, without signing in)
 
@@ -516,6 +525,7 @@ The user is needed here. Only tell them each time what to do and what they shoul
 
 * **Phone:** open Vaulty from the home screen and unlock with Face ID or fingerprint.
 * **Letters:** scan a letter and upload a PDF. The AI reads both, the search finds them, "Vaulty fragen" answers a question about them.
+* **Redacting** (option A of question 3): add a letter with "Streng vertraulich", black out a spot on the phone, "Fertig". The AI reads the letter, the blacked-out spot is neither in the text nor in the details.
 * **Computer:** unlock with Windows Hello or Touch ID. The letters from the phone are there.
 * **Emergency code:** use it once as a test, e.g. sign in in a private browser window and open the vault with the emergency code. If the test device then shows up in the settings under devices, remove it there again.
 * **Emails arrive** (in the inbox, not in spam): the watchdog's test email, the deadline reminder test, "Passwort vergessen".
@@ -534,13 +544,13 @@ The user is needed here. Only tell them each time what to do and what they shoul
 * **Emergency code:** the user confirms that the paper is kept in a safe place, not only digitally.
 * **Paid:** server, domain and backup as far ahead as possible. Note in `SETUP.md` when what expires.
 * **Finish `SETUP.md`:** all answers from the interview, address, server IP, providers, when what expires, where the credentials are kept (never the credentials themselves). It is the starting point for every later session (part 6).
-* **Fill in `Docs/YEARLY-CHECK.md` and `Docs/CLOSING-THE-VAULT.md`:** both come with the package, with placeholders for providers, address and bucket. Enter the own values and strike what was deselected in questions 9 to 13.
+* **Fill in `Docs/YEARLY-CHECK.md` and `Docs/CLOSING-THE-VAULT.md`:** both come with the package, with placeholders for providers, address and bucket. Enter the own values and strike what was deselected in questions 4 to 8.
 
 ### F. Security review (fresh session)
 
 **What happens:** A fresh AI session checks the finished code once for serious security holes, without knowing this setup.
 
-* **Why a fresh session:** you know the code from the build and overlook your own mistakes. A new session looks at it unbiased. Always recommend it. After rebuilds with effort high or very high (e.g. option 1 of question 3, option B of question 6, several accounts) do not skip it.
+* **Why a fresh session:** you know the code from the build and overlook your own mistakes. A new session looks at it unbiased. Always recommend it. After rebuilds with effort high or very high (e.g. option 1 of question 2, several accounts) do not skip it. A review by multiple fresh sessions with different AI models is highly recommended, to find blind spots.
 * **Tell the user:** open a new chat or session of the AI tool in the same Vaulty folder and paste the text below. Bring the result back here.
 * **Tell the user beforehand, in your own words:** reviewers always will find something if you ask them to. Cases that need someone with full control of the server, or a chain of coincidences (several devices and tabs at the same time, one signing out, one changing the emergency code, a crash at exactly the wrong moment) are no reason to worry. Only what an outsider can really do counts.
 * **The text to paste:**
@@ -549,7 +559,8 @@ The user is needed here. Only tell them each time what to do and what they shoul
   This is a review of my own code. Please only read and assess, do not change or run anything.
   The app is Vaulty, a private vault for my letters, for me alone, on my own server.
   Docs/BLUEPRINT.md explains how it works and which compromises are made on purpose
-  (e.g. the AI provider sees the letters, titles and deadlines are readable on the server).
+  (e.g. the AI provider sees the letters unless parts are blacked out, titles and deadlines
+  are readable on the server).
   SETUP.md and "git diff" against the first commit show what was changed from the delivered
   version: look at those parts especially closely. Do not read config/, it holds access data.
 
@@ -568,7 +579,7 @@ The user is needed here. Only tell them each time what to do and what they shoul
   ```
 
 * **If the other AI refuses:** some models turn down anything that sounds like a test of attacks. The text is therefore worded as a review of one's own code. If it still refuses, keep it that way and leave out words like attack or exploit, do not make it sharper.
-* **After rebuilds with effort very high** (e.g. option 1 of question 3, several accounts), one review is not enough. Tell the user clearly at the end: such changes must be checked thoroughly, in several review rounds, ideally with different AI models, and additionally with a real test of attacks against a local copy of the app (never against the real server). Most AI models refuse such a test; you then have to adapt the task several times or split it into smaller parts. In the original project Claude Opus mostly carried out such tests without objection.
+* **After rebuilds with effort very high** (e.g. option 1 of question 2, several accounts), one review is not enough. Tell the user clearly at the end: such changes must be checked thoroughly, in several review rounds, ideally with different AI models, and additionally with a real test of attacks against a local copy of the app (never against the real server). Most AI models refuse such a test; you then have to adapt the task several times or split it into smaller parts. In the original project Claude Opus mostly carried out such tests without objection.
 * **Judge the result together with the user:** check every finding in the code. Fix what is real (test locally, deploy as in 6.3, then mark it in `SETUP.md`), and explain briefly why the rest does not apply.
 * **Finally tell the user briefly** what is now due regularly: a short look once a month, the yearly check once a year (part 6).
 

@@ -2,8 +2,8 @@
 // attachments become which letters (with real mails through the same parser as the app), and the letter ids.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cleanSplitWord, DEFAULT_SPLIT_WORD, splitGroups, splitIds, subjectHasWord } from "../src/mail-split.ts";
-import { mailFiles, parseMail } from "../src/mail-view.ts";
+import { cleanSplitWord, DEFAULT_SPLIT_WORD, splitGroups, splitIds, subjectHasWord, subjectWords } from "../src/mail-split.ts";
+import { mailDetails, mailFiles, parseMail } from "../src/mail-view.ts";
 import { emptyMeta } from "../src/letter.ts";
 
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64").replace(/.{76}/g, "$&\r\n");
@@ -36,6 +36,21 @@ test("SPLIT: the word counts anywhere in the subject, only as a word of its own 
   }
   assert.ok(!subjectHasWord("SPLIT Gehalt", ""), "an empty word (switched off) never splits");
   assert.ok(subjectHasWord("Lohn a.b Steuer", "a.b") && !subjectHasWord("Lohn axb Steuer", "a.b"), "signs in the word are taken as they are");
+});
+
+test("Both words count in the whole subject, also behind the 300 characters of the title (Prüfrunde 8)", async () => {
+  // a long subject, folded as mail programs do; and one that looks short (zero-width spaces) but is long
+  const long = mail(`${"Weitergeleitet ".repeat(25)}\r\n Ihre Zugangsdaten GEHEIM SPLIT`, [part("application/pdf", "a.pdf", PDF(1))]);
+  const hidden = mail(`=?UTF-8?B?${Buffer.from(`WG: Ihre Zugangsdaten${"​".repeat(300)} GEHEIM`).toString("base64")}?=`, []);
+  for (const bytes of [long, hidden]) {
+    const parsed = await parseMail(bytes);
+    assert.ok(!mailDetails(parsed).title.includes("GEHEIM"), "the word lies behind the cut title");
+    assert.equal(subjectWords(parsed.subject, "SPLIT", "GEHEIM").secret, true);
+  }
+  assert.deepEqual(subjectWords((await parseMail(long)).subject, "SPLIT", "GEHEIM"), { split: true, secret: true });
+  assert.deepEqual(subjectWords("Rechnung GEHEIMNIS", "SPLIT", "GEHEIM"), { split: false, secret: false });
+  assert.deepEqual(subjectWords(undefined, "SPLIT", "GEHEIM"), { split: false, secret: false });
+  assert.deepEqual(subjectWords("GEHEIM", "SPLIT", ""), { split: false, secret: false }, "an empty word is switched off");
 });
 
 test("SPLIT: the word as typed in the settings", () => {

@@ -1,5 +1,5 @@
 import { confirmLogout, FOLDERS, folderLabel, formatDate, formatDay, deadlineText, daysUntil, ConflictError } from "../api";
-import { listLetters, isTrashed, restoreFromTrash, deleteForever, saveLetter, moveToTrash, type Letter } from "../letters";
+import { listLetters, isTrashed, isConfidential, restoreFromTrash, deleteForever, saveLetter, moveToTrash, type Letter } from "../letters";
 import { loadOwnFolders, cachedOwnFolders, createOwnFolder, renameOwnFolder, pinOwnFolder, deleteOwnFolder, withFolder, withoutFolder, type OwnFolder } from "../own-folders";
 import { MAX_NAME } from "../own-folders-pure";
 import { groupLetters, type SortMode } from "../sorting";
@@ -571,7 +571,9 @@ export function renderHome(root: HTMLElement, onLogout: () => void): void {
     const run = ++askRun;
     searchInput.blur();
     show();
-    void import("../ask").then(({ askSafe }) => askSafe(question, all)).then((result) => {
+    // The letters as they are now, not as this page loaded them: a lock or blacking out set on another device
+    // meanwhile counts (Prüfrunde 8). Unchanged letters come from the cache; if loading fails, nothing is asked.
+    void import("../ask").then(async ({ askSafe }) => askSafe(question, (await listLetters()).filter((d) => !isTrashed(d)))).then((result) => {
       if (run === askRun) ask = { question, status: "done", result };
     }).catch((err) => {
       if (run === askRun) ask = { question, status: "error", error: errorMessage(err), noKey: err instanceof NoAiKeyError };
@@ -805,13 +807,15 @@ function renderList(list: HTMLElement, items: Letter[], opts: ListOptions): void
 function letterRow(d: Letter): HTMLElement {
   const unread = notReadYet(d.record.ai_status);
   const date = formatDay(d.meta.doc_date) || formatDate(d.record.created);
-  const note = d.broken ? "lässt sich nicht öffnen" : d.metaBroken ? "Angaben lassen sich nicht öffnen" : unread ? "noch nicht gelesen" : "";
+  const note = d.broken ? "lässt sich nicht öffnen" : d.metaBroken ? "Angaben lassen sich nicht öffnen"
+    : d.record.ai_status === "waiting" ? "wartet aufs Schwärzen" : unread ? "noch nicht gelesen" : "";
   return h(
     "a",
     { class: "doc-row", href: `#/doc/${d.record.id}` },
     h(
       "span",
       { class: "doc-title" },
+      isConfidential(d) ? h("span", { class: "key confidential", title: "Streng vertraulich" }, icon("confidential", 16)) : null,
       d.meta.has_codes ? h("span", { class: "key", title: "Enthält Codes" }, icon("key", 16)) : null,
       h("span", {}, d.pub.title || "Neuer Brief")
     ),

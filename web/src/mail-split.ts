@@ -28,6 +28,14 @@ export function subjectHasWord(subject: string, word: string): boolean {
   return new RegExp(`(?<![\\p{L}\\p{N}_-])${escaped}(?![\\p{L}\\p{N}_-])`, "u").test(subject);
 }
 
+/**
+ * The two words of the settings (SPLIT and the word for confidential mails) in a mail's whole subject, never in the
+ * title cut to 300 characters: a word at the end of a long subject counts too (Prüfrunde 8).
+ */
+export function subjectWords(subject: string | undefined, split: string, secret: string): { split: boolean; secret: boolean } {
+  return { split: subjectHasWord(subject ?? "", split), secret: subjectHasWord(subject ?? "", secret) };
+}
+
 export interface SplitFile {
   /** bytes as they came in the mail */
   bytes: Uint8Array<ArrayBuffer>;

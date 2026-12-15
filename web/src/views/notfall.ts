@@ -61,7 +61,7 @@ export async function renderNotfall(root: HTMLElement, initialTab: NotfallTab = 
     queue = next.then((saved) => (data = saved), () => undefined);
     return next;
   };
-  const save = async (change: NotfallChange, done: string, button: HTMLButtonElement, failure = "Speichern ging nicht"): Promise<boolean> => {
+  const save = async (change: NotfallChange, done: string, button: HTMLButtonElement, failure = "Speichern nicht möglich"): Promise<boolean> => {
     button.disabled = true;
     try {
       data = await send(change);
@@ -387,7 +387,12 @@ export async function renderNotfall(root: HTMLElement, initialTab: NotfallTab = 
 
   const tabs = TABS.map(({ id, label }) => h("button", {
     type: "button", class: "secondary", "aria-controls": "notfall-" + id,
-    onclick: () => selectTab(id),
+    onclick: () => {
+      selectTab(id);
+      // keep the tab in the address, so Back from a letter (suggestion link "aus …") lands on it again
+      const hash = id === "packet" ? "#/notfall/mappe" : "#/notfall";
+      if (window.location.hash !== hash) history.replaceState(history.state, "", hash);
+    },
   }, label));
   const overview = h(
     "div", { class: "settings-panel", id: "notfall-overview" },

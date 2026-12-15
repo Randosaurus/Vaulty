@@ -4,8 +4,10 @@
 import { pb, getVault, saveAiKey, saveAiNotes, currentUserId } from "./api";
 import { lockSecret, openSecret } from "./vault";
 import { parseJson, fromAi, mailTranscript, type LetterMeta, type LetterPublic } from "./letter";
-import { isVisualPage, isHideablePage, type Page } from "./letters";
+import { isVisualPage, isHideablePage, partOf, type Page } from "./letters";
 import { hiddenIndices } from "./hidden-pages";
+import { boxesOn, redactionPage, REDACTED_PROMPT, type Redaction } from "./redact-pure";
+import { blackOutText, restoreBlackedFacts } from "./text-redact";
 import * as session from "./session";
 import { loadOwnFolders, type OwnFolder } from "./own-folders";
 import { AI_MAX_PDF_PAGES, AI_MAX_ATTACHMENT_TEXT } from "./ai-limits";
@@ -239,7 +241,7 @@ export async function chatJson(
 
 export interface AiResult {
   pub: LetterPublic;
-  meta: Omit<LetterMeta, "ai_model" | "ai_meta" | "read_pages" | "fingerprint" | "hidden_pages" | "open_attachments" | "page_names">;
+  meta: Omit<LetterMeta, "ai_model" | "ai_meta" | "read_pages" | "fingerprint" | "hidden_pages" | "open_attachments" | "page_names" | "confidential" | "redactions" | "redacted_text">;
   aiMeta: { durationMs: number; costUsd: number };
 }
 
@@ -259,6 +261,27 @@ function firstPdfPagesInTime(bytes: Uint8Array<ArrayBuffer>, skip: number[] = []
 }
 
 const pageName = (p: Page, i: number) => (p.filename ? `„${p.filename}“` : `Seite ${i + 1}`);
+
+/**
+ * One photo or PDF of a letter marked "streng vertraulich" as pictures with its boxes burned in (redact.ts): the
+ * pages not hidden (`skip`), at most AI_MAX_PDF_PAGES. Throws when that does not work: nothing is sent then.
+ */
+async function redactedPictures(p: Page, allPages: Page[], skip: number[], redactions: readonly Redaction[]) {
+  // Without its place in the letter the page's boxes cannot be found: never send it then.
+  if (p.stored === undefined) throw new AiError("sonstiges", "Eine Seite ließ sich nicht schwärzen, deshalb wurde nichts an die KI geschickt.");
+  // The part of its stored file (a mail opens into its text and attachments; a photo or PDF is part 0).
+  const part = partOf(allPages, p);
+  const boxesOf = (n: number) => boxesOn(redactions, redactionPage(p.stored!, part, n));
+  const { redactedPhoto, redactedPdf, RedactError, UnopenablePdfError } = await import("./redact");
+  try {
+    if (p.mime === "application/pdf") return { ...await redactedPdf(p.bytes, skip, AI_MAX_PDF_PAGES, boxesOf), unopenable: false };
+    return { pictures: [await redactedPhoto(p.bytes, p.mime, boxesOf(1))], total: 1, unopenable: false };
+  } catch (err) {
+    // A PDF with a password (or no real PDF): nothing of it goes out, the rest of the letter does (Prüfrunde 8).
+    if (err instanceof UnopenablePdfError) return { pictures: [], total: 0, unopenable: true };
+    throw err instanceof RedactError ? new AiError("sonstiges", err.message) : err;
+  }
+}
 
 /** Adds the user's own folders to the reading request (no change when there are none). */
 export function withOwnFolders(schema: unknown, instruction: string, folders: OwnFolder[]): { schema: unknown; instruction: string } {
@@ -303,12 +326,31 @@ async function attachmentTexts(allPages: Page[], skipped: string[]): Promise<str
   return parts;
 }
 
+/** A letter marked "streng vertraulich" gives the AI no text of its own: only pictures can be blacked out. */
+function withheldTexts(allPages: Page[], skipped: string[]): string[] {
+  for (const [i, p] of allPages.entries()) {
+    if (p.mailBody || p.mailText || isVisualPage(p)) continue;
+    skipped.push(`${pageName(p, i)}: ${p.blocked ? "beschädigt" : "bei streng vertraulichen Briefen"}, nicht an die KI gegeben`);
+  }
+  return [];
+}
+
 /**
  * Reads the given pages; blocked pages (not locked, see letters.ts) never leave the device. Pages the owner
  * hid (`hidden`, see hidden-pages.ts) are left out; a mail whose text pages are all hidden goes without its text.
+ * `redacted` (Schwärzen, NEXTSTEPS 1): the letter is marked "streng vertraulich", with its black boxes and the secret
+ * passages of its mail text. Then every page goes as a picture with the boxes burned in (redact.ts), the mail text
+ * with the passages replaced by markers (text-redact.ts, Schritt 5), and nothing else leaves the device: no file,
+ * no text of an attachment.
  */
-export async function readWithAi(allPages: Page[], hidden: readonly string[] = []): Promise<AiResult> {
+export async function readWithAi(
+  allPages: Page[], hidden: readonly string[] = [], redacted: { boxes: readonly Redaction[]; texts: readonly string[] } | null = null
+): Promise<AiResult> {
+  const confidential = redacted !== null;
+  const redactions = redacted?.boxes ?? null;
   const skipOf = (p: Page) => (isHideablePage(p) ? hiddenIndices(hidden, p.stored!) : []);
+  // What the AI does not (fully) get to read is noted and shown in the letter (Prüfrunde 2, B5).
+  const skipped: string[] = [];
   const body = allPages.find((p) => p.mailText);
   let mail = body?.mailText;
   if (mail && body && skipOf(body).length) {
@@ -316,12 +358,13 @@ export async function readWithAi(allPages: Page[], hidden: readonly string[] = [
     const left = await firstPdfPagesInTime(body.bytes, skipOf(body));
     if (left?.total === 0) mail = { header: mail.header, body: "" };
   }
+  // Kept for the device: the AI gets the mail text with the secrets blacked out, the transcript keeps the real text.
+  const realMail = mail;
+  if (mail && redacted) mail = { header: blackOutText(mail.header, redacted.texts), body: blackOutText(mail.body, redacted.texts) };
   const pages = allPages.filter((p) => !p.mailBody && isVisualPage(p) && !(p.mime !== "application/pdf" && skipOf(p).includes(0)));
-  // What the AI does not (fully) get to read is noted and shown in the letter (Prüfrunde 2, B5).
-  const skipped: string[] = [];
   // Text of Word, Excel and text files: mail attachments, and since SPLIT (NEXTSTEPS 9) also a letter that is
   // such a file. Pages that cannot be opened are named there too.
-  const texts = await attachmentTexts(allPages, skipped);
+  const texts = confidential ? withheldTexts(allPages, skipped) : await attachmentTexts(allPages, skipped);
   if (!pages.length && !mail && !texts.length) throw new AiError("sonstiges", "Keine lesbare Seite.");
   const key = await getApiKey();
   if (!key) throw new NoAiKeyError();
@@ -330,6 +373,21 @@ export async function readWithAi(allPages: Page[], hidden: readonly string[] = [
   const content: unknown[] = [];
   let sent = 0;
   for (const [i, p] of pages.entries()) {
+    if (redactions) {
+      const pictures = await redactedPictures(p, allPages, skipOf(p), redactions);
+      if (pictures.unopenable) {
+        skipped.push(`${p.filename ? `„${p.filename}“` : "Ein PDF"}: mit Passwort geschützt oder beschädigt, nicht an die KI gegeben`);
+        continue;
+      }
+      if (!pictures.total) continue; // every page of it hidden
+      for (const jpeg of pictures.pictures) content.push({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${toBase64(jpeg)}` } });
+      sent += pictures.pictures.length;
+      if (pictures.total > AI_MAX_PDF_PAGES) {
+        content.push({ type: "text", text: `(Document ${i + 1}: only the first ${AI_MAX_PDF_PAGES} of ${pictures.total} pages are included.)` });
+        skipped.push(`${pageName(p, allPages.indexOf(p))}: nur die ersten ${AI_MAX_PDF_PAGES} von ${pictures.total} Seiten gelesen`);
+      }
+      continue;
+    }
     if (p.mime !== "application/pdf") {
       content.push({ type: "image_url", image_url: { url: `data:${p.mime};base64,${toBase64(p.bytes)}` } });
       sent++;
@@ -360,6 +418,7 @@ export async function readWithAi(allPages: Page[], hidden: readonly string[] = [
   const ownFolders = notes ? await loadOwnFolders().catch(() => [] as OwnFolder[]) : [];
   const { schema, instruction } = withOwnFolders(s.schema, s.instruction, ownFolders);
   content.push({ type: "text", text: instruction });
+  if (confidential) content.push({ type: "text", text: REDACTED_PROMPT });
   if (notes) content.push({ type: "text", text: notesPrompt(notes) });
 
   const { raw, usage, durationMs } = await chatJson(key, [
@@ -372,8 +431,10 @@ export async function readWithAi(allPages: Page[], hidden: readonly string[] = [
     { role: "user", content },
   ], "tresor_letter", schema);
   const result = fromAi(raw);
+  // "[geschwärzt 1]" in a fact: the device knows that text, it goes back in as a secret (Schwärzen, Schritt 5).
+  if (redacted) result.meta.facts = restoreBlackedFacts(result.meta.facts, redacted.texts);
   const named = Array.isArray(raw.own_folders) ? raw.own_folders : [];
   result.meta.own_folders = ownFolders.filter((f) => named.includes(f.name)).map((f) => f.id);
-  if (mail) result.meta.full_text = mailTranscript(mail.body, pages.length || texts.length ? result.meta.full_text : "");
+  if (realMail) result.meta.full_text = mailTranscript(realMail.body, pages.length || texts.length ? result.meta.full_text : "");
   return { ...result, meta: { ...result.meta, ai_skipped: skipped }, aiMeta: { durationMs, costUsd: costOf(usage) } };
 }

@@ -2,11 +2,12 @@
 // Letters are opened on this device and go straight to OpenAI, never through our server.
 
 import { chatJson, costOf, embed, EMBED_DIMENSIONS, EMBED_MODEL, getApiKey, NoAiKeyError } from "./ai";
-import { saveLetter, type Letter } from "./letters";
+import { isConfidential, saveLetter, type Letter } from "./letters";
 import {
   ANSWER_SCHEMA, SELECT_SCHEMA, MAX_SOURCES, PRESELECT_ABOVE, answerPrompt, cleanAnswer, cleanRefs, indexLine, letterDetail,
-  letterIndex, lineHash, mostSimilar, newMark, packVector, selectPrompt, toAskLetters, unpackVector, withSameSender, type AskLetter,
+  letterIndex, lineHash, mostSimilar, newMark, packVector, selectPrompt, sendableLetter, toAskLetters, unpackVector, withSameSender, type AskLetter,
 } from "./question";
+import { secretMask, withoutNumbers } from "./secret-mask";
 import * as session from "./session";
 
 export interface AskResult {
@@ -27,7 +28,8 @@ const SMALL_ARCHIVE = 5;
  * question's in one request, and then stored locked in their letters (in the background).
  */
 async function preselect(key: string, question: string, all: AskLetter[], letters: Letter[]): Promise<{ chosen: AskLetter[]; costUsd: number }> {
-  const lines = all.map(indexLine);
+  // without the numbers of the placeholders: they change when another letter gets a secret
+  const lines = all.map((l) => withoutNumbers(indexLine(l)));
   const hashes = await Promise.all(lines.map(lineHash));
   const vectors = all.map((l, i) => {
     const fp = l.meta.fingerprint;
@@ -59,7 +61,15 @@ export async function askSafe(question: string, letters: Letter[]): Promise<AskR
   const key = await getApiKey();
   if (!key) throw new NoAiKeyError();
   const readable = letters.filter((l) => !l.broken && !l.metaBroken);
-  const all = toAskLetters(readable.map((l) => ({ id: l.record.id, pub: l.pub, meta: l.meta, created: l.record.created })));
+  // Secret values never go out (Schwärzen, Schritt 4): placeholders in the question and the letters, back in the answer.
+  const mask = secretMask(readable.map((l) => l.meta.facts), readable.flatMap((l) => l.meta.redacted_text));
+  question = mask.text(question);
+  // A confidential letter not (yet) read blacked out gives no title and no content, only sender, date and folder.
+  const sendable = (l: Letter) => sendableLetter(l.pub, l.meta, isConfidential(l) && l.record.ai_status !== "done");
+  const all = toAskLetters(readable.map((l) => {
+    const { pub, meta } = sendable(l);
+    return { id: l.record.id, ...mask.letter(pub, meta), created: l.record.created };
+  }));
   if (!all.length) return { answer: "Im Tresor liegen noch keine lesbaren Briefe.", sources: [], checked: [], costUsd: 0 };
   const date = today();
   let cost = 0;
@@ -97,5 +107,5 @@ export async function askSafe(question: string, letters: Letter[]): Promise<AskR
   ], "tresor_answer", ANSWER_SCHEMA);
   cost += costOf(reply.usage);
   const { answer, sources } = cleanAnswer(reply.raw, new Set(chosen.map((l) => l.ref)));
-  return { answer, sources: sources.map((ref) => all[ref - 1].id), checked: chosen.map((l) => l.id), costUsd: cost };
+  return { answer: mask.restore(answer), sources: sources.map((ref) => all[ref - 1].id), checked: chosen.map((l) => l.id), costUsd: cost };
 }

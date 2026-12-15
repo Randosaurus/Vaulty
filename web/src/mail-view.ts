@@ -3,6 +3,7 @@ import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
 import type { Page } from "./letters";
 import { emptyMeta, normDate } from "./letter.ts";
 import type { SplitFile } from "./mail-split.ts";
+import type { MailLayout } from "./mail-frames.ts";
 
 export const MAIL_MIME = "message/rfc822";
 
@@ -56,7 +57,7 @@ export function visualMime(bytes: Uint8Array): string {
   return "application/octet-stream";
 }
 
-async function bodyPdf(title: string, header: string[], body: string): Promise<Uint8Array<ArrayBuffer>> {
+async function bodyPdf(title: string, header: string[], body: string): Promise<{ bytes: Uint8Array<ArrayBuffer>; layout: MailLayout }> {
   const { PDFDocument } = await import("@cantoo/pdf-lib");
   const pdf = await PDFDocument.create();
   pdf.setTitle(title);
@@ -68,6 +69,12 @@ async function bodyPdf(title: string, header: string[], body: string): Promise<U
   const width = canvas.width - 2 * pad;
   const lineHeight = 28;
   let y = pad;
+  let pageNo = 0;
+  const layout: MailLayout = { width: canvas.width, height: canvas.height, lines: [] };
+  const write = (line: string) => {
+    ctx.fillText(line, pad, y);
+    layout.lines.push({ page: pageNo, text: line, x: pad, y, h: lineHeight, font: ctx.font });
+  };
 
   const clear = () => {
     ctx.fillStyle = "#fff";
@@ -82,6 +89,7 @@ async function bodyPdf(title: string, header: string[], body: string): Promise<U
     const img = await pdf.embedPng(await blob.arrayBuffer());
     const page = pdf.addPage([595.28, 841.89]);
     page.drawImage(img, { x: 0, y: 0, width: 595.28, height: 841.89 });
+    pageNo++;
     clear();
   };
   const draw = async (value: string, font: string) => {
@@ -93,14 +101,14 @@ async function bodyPdf(title: string, header: string[], body: string): Promise<U
         if (ctx.measureText(next).width <= width) { line = next; continue; }
         if (line) {
           if (y + lineHeight > canvas.height - pad) await addPage();
-          ctx.fillText(line, pad, y);
+          write(line);
           y += lineHeight;
         }
         line = "";
         for (const char of word) {
           if (ctx.measureText(line + char).width > width) {
             if (y + lineHeight > canvas.height - pad) await addPage();
-            ctx.fillText(line, pad, y);
+            write(line);
             y += lineHeight;
             line = "";
           }
@@ -108,7 +116,7 @@ async function bodyPdf(title: string, header: string[], body: string): Promise<U
         }
       }
       if (y + lineHeight > canvas.height - pad) await addPage();
-      ctx.fillText(line, pad, y);
+      write(line);
       y += lineHeight;
     }
   };
@@ -119,8 +127,9 @@ async function bodyPdf(title: string, header: string[], body: string): Promise<U
   y += 22;
   await draw(body || "(Diese Mail enthält keinen Nachrichtentext.)", "19px sans-serif");
   await addPage();
-  return new Uint8Array(await pdf.save());
+  return { bytes: new Uint8Array(await pdf.save()), layout };
 }
+
 
 /** The attachments of a parsed mail for SPLIT (mail-split.ts): bytes, type from the file itself, safe name. */
 export function mailFiles(mail: Email): SplitFile[] {
@@ -158,8 +167,8 @@ export async function expandMail(raw: Page): Promise<Page[]> {
       return { bytes, mime, filename: safeFilename(file.filename || "", fallback) };
     });
     try {
-      const bytes = await bodyPdf(title, header, text);
-      return [{ mime: "application/pdf", bytes, mailBody: true, mailText }, ...attachments, ...(shortened ? [original] : [])];
+      const { bytes, layout } = await bodyPdf(title, header, text);
+      return [{ mime: "application/pdf", bytes, mailBody: true, mailText, mailLayout: layout }, ...attachments, ...(shortened ? [original] : [])];
     } catch {
       // The parsed source remains usable even if generating the display PDF fails.
       return [{ ...original, mailText }, ...attachments];

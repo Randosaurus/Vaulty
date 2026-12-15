@@ -1,16 +1,20 @@
-import { MAX_LETTER_FILES, LETTER_FULL } from "../letter";
+import { MAX_LETTER_FILES, LETTER_FULL, BLACKED_PART, isSecretFact, type Fact } from "../letter";
+import { titleWithoutSecrets } from "../text-redact";
 import { folderLabel, formatDate, formatDay, deadlineText, daysUntil } from "../api";
 import {
-  getLetter, loadPages, appendPages, moveToTrash, restoreFromTrash, deleteForever, isTrashed, isVisualPage, isHideablePage, saveLetter,
+  getLetter, loadPages, appendPages, moveToTrash, restoreFromTrash, deleteForever, isTrashed, isConfidential, isVisualPage, isHideablePage, partOf, saveLetter,
   type Letter, type Page,
 } from "../letters";
 import { pageKey, attachmentKey, setKey, hiddenIndices, pagesWord } from "../hidden-pages";
+import { boxesOn, redactionPage } from "../redact-pure";
+import { passageFrames } from "../mail-frames";
 import { AI_ERROR_TEXT } from "../ai";
 import { isReading, waitingForKey, readError, readLetter, readingElsewhere, unread, type ReadResult } from "../read-letter";
 import { scanPage } from "./scan";
 import { takePagePhoto, NO_CAMERA } from "./viewfinder";
 import { icon } from "../icons";
 import { renderPdfPages, type PdfView } from "../pdfview";
+import type { FullSource } from "./fullview";
 import { h, mountOpen, toast, errorMessage, copyText, OUTDATED_TEXT } from "../ui";
 import { findRelatedCancellation, startEntryFromLetter } from "../mappe";
 import { isListFact } from "../notfall";
@@ -22,6 +26,12 @@ import { neighbours } from "../browse";
 
 /** While another device reads the shown letter: looks again every few seconds (only one such look at a time). */
 let elsewherePoll = 0;
+
+/** A letter just filed as "streng vertraulich" opens with the marking screen (Schwärzen, add.ts). */
+let markOnShow: string | null = null;
+export function markWhenShown(id: string): void {
+  markOnShow = id;
+}
 
 export async function renderDetail(root: HTMLElement, id: string): Promise<void> {
   // Previous/next in the list the letter was opened from: PC in the top bar, phones as a row at the end of the page.
@@ -99,13 +109,24 @@ export async function renderDetail(root: HTMLElement, id: string): Promise<void>
   const neverRead = record.ai_status === "done" && !meta.ai_model && !(meta.read_pages > 0);
   const newPages = record.ai_status === "done" && meta.read_pages > 0 && record.pages.length > meta.read_pages;
 
+  // Schwärzen (NEXTSTEPS 1): the marking screen over the letter; saved with "Fertig", the letter is then read.
+  const mark = async () => {
+    const { openMarking } = await import("./mark");
+    if (await openMarking(id)) rerender();
+  };
+
   const reread = () => {
-    if (record.ai_status === "done" && !letter.metaBroken && !confirm("Neu lesen? Deine Korrekturen an diesem Brief werden dabei überschrieben.")) return;
+    // A normal letter goes to the AI as it is: a locked fact only keeps its value out of "Vaulty fragen", the page
+    // still shows it (Schwärzen, Schritt 6). Said here, with the way out.
+    const secrets = !isConfidential(letter) && meta.facts.some((f) => isSecretFact(f) && f.value.trim())
+      ? " Die KI sieht dabei auch die geheimen Angaben wieder. Willst du das nicht, mach den Brief streng vertraulich."
+      : "";
+    if (record.ai_status === "done" && !letter.metaBroken && !confirm("Neu lesen? Deine Korrekturen an diesem Brief werden dabei überschrieben." + secrets)) return;
     void readLetter(id, true).then(afterRead);
     rerender();
   };
   const rereadButton = (label = "Neu lesen") =>
-    h("button", { type: "button", class: "secondary", onclick: reread, disabled: busy || elsewhere }, icon("refresh"), h("span", {}, label));
+    h("button", { type: "button", class: "secondary", onclick: reread, disabled: busy || elsewhere || record.ai_status === "waiting" || (isConfidential(letter) && letter.metaBroken) }, icon("refresh"), h("span", {}, label));
 
   // ---------- notices ----------
   const notices: (HTMLElement | null)[] = [];
@@ -117,16 +138,21 @@ export async function renderDetail(root: HTMLElement, id: string): Promise<void>
   } else if (elsewhere) {
     notices.push(h("div", { class: "notice" }, h("div", { class: "spinner small" }), h("span", {}, "Wird gerade woanders gelesen …")));
   } else if (busy) {
-    notices.push(h("div", { class: "notice" }, h("div", { class: "spinner small" }), h("span", {}, "Die KI liest den Brief … (meist 5–15 Sekunden)")));
+    notices.push(h("div", { class: "notice" }, h("div", { class: "spinner small" }), h("span", {}, "Die KI liest den Brief …")));
   } else if (letter.metaBroken) {
     notices.push(
       h(
         "div",
         { class: "notice error-box" },
-        h("span", {}, "Die Angaben zu diesem Brief lassen sich nicht öffnen. Das Original ist unversehrt."),
-        trashed ? null : rereadButton()
+        h("span", {}, "Die Angaben zu diesem Brief lassen sich nicht öffnen. Das Original ist unversehrt." +
+          (isConfidential(letter) ? " Weil der Brief streng vertraulich ist, liest die KI ihn so nicht." : "")),
+        trashed || isConfidential(letter) ? null : rereadButton()
       )
     );
+  } else if (record.ai_status === "waiting" && !trashed) {
+    // Schwärzen (NEXTSTEPS 1): nothing reads it before the owner has marked what to black out.
+    notices.push(h("div", { class: "notice" }, h("span", {}, "Wartet aufs Schwärzen. Die KI liest den Brief erst im Anschluss."),
+      letter.metaBroken ? null : h("button", { type: "button", class: "secondary", onclick: () => void mark() }, icon("confidential"), h("span", {}, "Schwärzen"))));
   } else if (waitingForKey(id) && !trashed) {
     notices.push(
       h("div", { class: "notice" }, h("span", {}, "Kein OpenAI-Key hinterlegt, deshalb liest die KI nicht. "), h("a", { class: "secondary", href: "#/settings/ki" }, "Einstellungen"))
@@ -155,7 +181,7 @@ export async function renderDetail(root: HTMLElement, id: string): Promise<void>
   const skipped = Array.isArray(meta.ai_skipped) ? meta.ai_skipped.filter((note) => typeof note === "string") : [];
   if (skipped.length && record.ai_status === "done" && !busy && !letter.broken && !trashed) {
     notices.push(h("div", { class: "notice" }, h("span", {},
-      "Nicht alles gelesen: " + skipped.join("; ") + ". Wichtige Angaben daraus bitte unter „Bearbeiten“ selbst eintragen.")));
+      "Nicht alles gelesen: " + skipped.join("; ") + ". Wichtige Angaben daraus bitte selbst eintragen.")));
   }
   if (meta.deadline_unclear && !letter.broken) {
     notices.push(
@@ -201,8 +227,13 @@ export async function renderDetail(root: HTMLElement, id: string): Promise<void>
         if (scanned) prepared.push({ mime: "image/jpeg", bytes: new Uint8Array(await scanned.arrayBuffer()) });
       }
       if (!prepared.length) return;
-      await appendPages(await getLetter(id), prepared);
+      const updated = await appendPages(await getLetter(id), prepared);
       toast(prepared.length === 1 ? "Seite angehängt" : `${prepared.length} Seiten angehängt`);
+      // Confidential: the new page has no boxes yet, the letter waits; marking opens right away (Schwärzen).
+      if (isConfidential(updated) && !updated.metaBroken && onPage()) {
+        const { openMarking } = await import("./mark");
+        await openMarking(id);
+      }
       rerender();
     } catch (err) {
       toast("Anhängen fehlgeschlagen: " + errorMessage(err));
@@ -247,6 +278,48 @@ export async function renderDetail(root: HTMLElement, id: string): Promise<void>
     } catch (err) {
       toast(err instanceof ConflictError ? "Der Brief wurde inzwischen geändert. Bitte lade die Seite neu." : "Entfernen ging nicht: " + errorMessage(err));
     }
+  };
+
+  // A secret the AI saw blacked out is filled in right here, in its row (Schwärzen, Schritt 4): a value blacked out
+  // whole or in part ("[geschwärzt] nach 12 Monaten"). Filled in, it is secret.
+  const canFill = !letter.broken && !letter.metaBroken && !isTrashed(letter);
+  const fillable = (f: Fact) => canFill && (!f.value || BLACKED_PART.test(f.value));
+  const fillIn = (place: HTMLElement, index: number, fact: Fact) => {
+    const input = h("input", { type: "text", class: "mono", autocomplete: "off", spellcheck: "false", maxlength: 500, "aria-label": fact.label });
+    input.value = fact.value;
+    const save = async () => {
+      const value = input.value.trim();
+      if (!value || value === fact.value) return;
+      ok.disabled = true;
+      try {
+        const fresh = await getLetter(id);
+        const same = fresh.meta.facts[index];
+        // Only the row shown here: changed meanwhile on another device, the page shows that instead.
+        if (!same || same.label !== fact.label || same.value !== fact.value) {
+          toast("Die Angabe wurde inzwischen geändert.");
+          rerender();
+          return;
+        }
+        const facts = fresh.meta.facts.map((f, i) => (i === index ? { label: f.label, value, secret: true } : f));
+        const title = titleWithoutSecrets(fresh.pub.title, facts, fresh.meta.redacted_text);
+        await saveLetter(fresh, { ...fresh.pub, title }, { ...fresh.meta, facts });
+        toast("Gespeichert");
+        rerender();
+      } catch (err) {
+        ok.disabled = false;
+        toast(err instanceof ConflictError ? "Der Brief wurde inzwischen geändert. Bitte lade die Seite neu." : "Speichern nicht möglich: " + errorMessage(err));
+      }
+    };
+    const ok = h("button", { type: "button", class: "icon-only", title: "Speichern", "aria-label": "Speichern", onclick: () => void save() }, icon("check"));
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") void save();
+      if (ev.key === "Escape") rerender();
+    });
+    place.replaceChildren(h("div", { class: "fact-fill-row" }, input, ok));
+    input.focus();
+    // the blacked-out part is chosen, so typing replaces just it
+    const part = BLACKED_PART.exec(fact.value);
+    if (part) input.setSelectionRange(part.index, part.index + part[0].length);
   };
 
   const toTrash = async () => {
@@ -297,6 +370,9 @@ export async function renderDetail(root: HTMLElement, id: string): Promise<void>
         canRead ? h("a", { class: "secondary", href: `#/doc/${id}/edit` }, icon("edit"), h("span", {}, "Bearbeiten")) : null,
         canRead ? h("button", { type: "button", class: "secondary", onclick: () => void onAppendClick() }, icon("plus"), h("span", {}, "Seite anhängen")) : null,
         canRead ? rereadButton() : null,
+        canRead && isConfidential(letter) && !letter.metaBroken
+          ? h("button", { type: "button", class: "secondary", onclick: () => void mark() }, icon("confidential"), h("span", {}, "Schwärzen"))
+          : null,
         mappeButton(),
         h("button", { type: "button", class: "secondary danger", onclick: toTrash }, icon("trash"), h("span", {}, "Papierkorb")),
       ];
@@ -328,7 +404,10 @@ export async function renderDetail(root: HTMLElement, id: string): Promise<void>
     "section",
     { class: "info" },
     notices,
-    h("h2", { class: "doc-heading" }, meta.has_codes ? h("span", { class: "key", title: "Enthält Codes" }, icon("key", 18)) : null, h("span", {}, pub.title || "Neuer Brief")),
+    h("h2", { class: "doc-heading" },
+      isConfidential(letter) ? h("span", { class: "key confidential", title: "Streng vertraulich" }, icon("confidential", 18)) : null,
+      meta.has_codes ? h("span", { class: "key", title: "Enthält Codes" }, icon("key", 18)) : null,
+      h("span", {}, pub.title || "Neuer Brief")),
     metaLine ? h("p", { class: "muted meta" }, metaLine) : null,
     canRead && !letter.metaBroken ? ownFolderLine() : null,
     contractStatus,
@@ -347,23 +426,35 @@ export async function renderDetail(root: HTMLElement, id: string): Promise<void>
       ? h(
           "div",
           { class: "facts" },
-          facts.map((f) =>
+          facts.map((f, index) =>
             h(
               "div",
               { class: "fact" },
-              h("div", { class: "fact-label" }, f.label),
-              h("div", { class: "fact-value" }, f.value),
               h(
-                "button",
-                {
-                  type: "button",
-                  class: "icon-only",
-                  "aria-label": `${f.label} kopieren`,
-                  title: "Kopieren",
-                  onclick: async () => toast((await copyText(f.value)) ? "Kopiert" : "Kopieren ging nicht"),
-                },
-                icon("copy")
-              )
+                "div",
+                { class: "fact-label" },
+                f.label,
+                isSecretFact(f) ? h("span", { class: "fact-secret-mark", title: "Geheim: geht nie an die KI", "aria-label": "geheim" }, icon("lock", 14)) : null
+              ),
+              fillable(f)
+                ? h("div", { class: "fact-value" },
+                    f.value ? h("div", {}, f.value) : null,
+                    h("button", { type: "button", class: "secondary fact-fill", onclick: (ev: Event) => fillIn((ev.currentTarget as HTMLElement).parentElement!, index, f) }, "eintragen"))
+                : h("div", { class: "fact-value" }, f.value || "geschwärzt"),
+              // copying "[geschwärzt]" helps nobody
+              f.value && !BLACKED_PART.test(f.value)
+                ? h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "icon-only",
+                      "aria-label": `${f.label} kopieren`,
+                      title: "Kopieren",
+                      onclick: async () => toast((await copyText(f.value)) ? "Kopiert" : "Kopieren ging nicht"),
+                    },
+                    icon("copy")
+                  )
+                : null
             )
           )
         )
@@ -387,6 +478,10 @@ export async function renderDetail(root: HTMLElement, id: string): Promise<void>
   if (!letter.broken) void renderOriginal(original, letter);
 
   mountOpen(root, topbar(pub.title || "Brief", true), h("main", { class: "detail" }, info, original, browseRow()));
+  if (markOnShow === id) {
+    markOnShow = null;
+    if (record.ai_status === "waiting" && isConfidential(letter) && !letter.metaBroken) void mark();
+  }
   if (!ended) {
     // Load the link independently so a list request never delays opening the letter.
     void findRelatedCancellation(letter).then((cancellationId) => {
@@ -646,6 +741,44 @@ export async function renderOriginal(box: HTMLElement, letter: Letter, editable 
     }
   };
 
+  // ---------- Vollbild (NEXTSTEPS 4) ----------
+  // Where each file's pages sit on this page: a PDF's canvases inside its container, a picture itself.
+  const placed = new Map<Page, HTMLElement>();
+  /** Opens at the page the owner has in front of him: the one that takes the most room on screen now. */
+  const fullView = async () => {
+    const { openFullView } = await import("./fullview");
+    const sources: FullSource[] = [];
+    let start = { source: 0, n: 1 };
+    let most = 0;
+    const view = stack.getBoundingClientRect();
+    const seen = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return Math.max(0, Math.min(r.bottom, view.bottom, window.innerHeight) - Math.max(r.top, view.top, 0));
+    };
+    for (const p of all) {
+      const place = placed.get(p);
+      if (p.blocked || !isVisualPage(p) || !place) continue;
+      const own = isHideablePage(p);
+      const pdf = p.mime === "application/pdf";
+      if (own && !pdf && hidden.has(pageKey(p.stored!, 1))) continue;
+      const source = sources.length;
+      sources.push({
+        bytes: p.bytes, mime: p.mime,
+        skip: own && pdf ? hiddenIndices([...hidden], p.stored!).map((i) => i + 1) : [],
+        frames: (n) => frameList(p, n),
+      });
+      const spots = pdf ? [...place.querySelectorAll<HTMLElement>("canvas.page-img[data-page]")] : [place];
+      for (const el of spots) {
+        const room = seen(el);
+        if (room > most) { most = room; start = { source, n: Number(el.dataset.page ?? 1) }; }
+      }
+    }
+    if (sources.length) openFullView(sources, start);
+  };
+
+  // Phone: the three as symbols only (styles.css), so they keep to one row next to "Original"
+  const barButton = (name: string, label: string, onclick: () => void) =>
+    h("button", { type: "button", class: "secondary", title: label, "aria-label": label, onclick }, icon(name), h("span", {}, label));
   box.replaceChildren(
     h(
       "div",
@@ -655,14 +788,33 @@ export async function renderOriginal(box: HTMLElement, letter: Letter, editable 
         ? h(
             "div",
             { class: "original-actions" },
-            h("button", { type: "button", class: "secondary", onclick: download }, icon("download"), h("span", {}, "Herunterladen")),
-            h("button", { type: "button", class: "secondary", onclick: () => void print() }, icon("print"), h("span", {}, "Drucken"))
+            barButton("fullscreen", "Vollbild", () => void fullView()),
+            barButton("download", "Herunterladen", () => void download()),
+            barButton("print", "Drucken", () => void print())
           )
         : null
     ),
     stack
   );
 
+  // Schwärzen: the boxes of a confidential letter as red frames over the original, which stays readable underneath.
+  const redactions = isConfidential(letter) && !letter.metaBroken ? letter.meta.redactions : [];
+  // ... and the blacked-out passages of a mail text (Schritt 5), around the words where Vaulty drew them
+  const passages = isConfidential(letter) && !letter.metaBroken ? letter.meta.redacted_text : [];
+  const frameList = (p: Page, n: number) => [
+    ...(p.stored === undefined ? [] : boxesOn(redactions, redactionPage(p.stored, partOf(all, p), n))),
+    ...(p.mailLayout ? passageFrames(p.mailLayout, n, passages) : []),
+  ];
+  const marked = (el: HTMLElement, p: Page, n: number): HTMLElement => {
+    const list = frameList(p, n);
+    if (!list.length) return el;
+    return h("div", { class: "redact-wrap" }, el, ...list.map((b) => {
+      const frame = h("div", { class: "redact-box" });
+      // set one by one: a style attribute would be refused by the page's security rules (CSP)
+      Object.assign(frame.style, { left: `${b.x * 100}%`, top: `${b.y * 100}%`, width: `${b.w * 100}%`, height: `${b.h * 100}%` });
+      return frame;
+    }));
+  };
   // position of each part inside its stored file (a mail opens into its text and attachments)
   let part = 0;
   let lastOwn: HTMLElement | null = null;
@@ -688,16 +840,22 @@ export async function renderOriginal(box: HTMLElement, letter: Letter, editable 
     if (p.mime === "application/pdf") {
       const target = h("div", { class: "pdf-pages" });
       place.append(target);
+      placed.set(p, target);
       const view = renderPdfPages(urls.get(p)!, target, (err) =>
         place.append(h("p", { class: "error" }, "PDF konnte nicht angezeigt werden: " + errorMessage(err))),
-        own ? (canvas, n) => framed(canvas, p.stored!, n) : undefined);
+        (canvas, n) => {
+          const el = marked(canvas, p, n);
+          return own ? framed(el, p.stored!, n) : el;
+        });
       views.push(view);
       if (own) {
         lastOwn = target;
         ownPdfs.push(view);
       }
     } else if (isVisualPage(p)) {
-      const img = h("img", { class: "page-img", src: urls.get(p)!, alt: `Seite ${i + 1}` });
+      const picture = h("img", { class: "page-img", src: urls.get(p)!, alt: `Seite ${i + 1}` });
+      placed.set(p, picture);
+      const img = marked(picture, p, 1);
       const el = own ? framed(img, p.stored!, 1) : img;
       place.append(el);
       if (own) lastOwn = el;

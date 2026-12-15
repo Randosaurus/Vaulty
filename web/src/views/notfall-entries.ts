@@ -50,7 +50,7 @@ export function entriesSection(ctx: EntriesContext, pending?: Entry): { list: HT
       ctx.saved();
       return true;
     } catch (err) {
-      toast("Speichern ging nicht: " + errorMessage(err));
+      toast("Speichern nicht möglich: " + errorMessage(err));
       return false;
     }
   }

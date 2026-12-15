@@ -1,8 +1,10 @@
 import { ConflictError } from "./api";
-import { getLetter, isTrashed, listLetters, loadPages, saveLetter, setStatus, type Letter } from "./letters";
+import { getLetter, isConfidential, isTrashed, listLetters, loadPages, saveLetter, setStatus, type Letter } from "./letters";
 import { readWithAi, getApiKey, NoAiKeyError, AiError, AI_MODEL, aiKeyVersion, type AiResult } from "./ai";
 import * as session from "./session";
 import { freshOwnFolders } from "./own-folders";
+import { keepSecrets } from "./letter";
+import { titleWithoutSecrets } from "./text-redact";
 import { appIsCurrent, errorMessage, isOutdatedApp, knownOutdated } from "./ui";
 import { addNote, dropNote, noteOf, whileHeld, HELD_ELSEWHERE } from "./device-notes";
 
@@ -144,6 +146,10 @@ async function readHere(id: string, force: boolean): Promise<ReadResult> {
       letter = await getLetter(id);
       if (!stillOpen() || letter.broken || isTrashed(letter)) return "nothing";
       const { ai_status: status, ai_error: lastCode } = letter.record;
+      // Waiting for its black boxes (Schwärzen): never read, not even by "Neu lesen" or "Erneut versuchen".
+      if (status === "waiting") return "nothing";
+      // Confidential, but its details (and so its black boxes) cannot be opened: never read it unblacked.
+      if (isConfidential(letter) && letter.metaBroken) return "nothing";
       // The lock is this tab's, so no other tab here is at it. A try after a conflict keeps what the first one saw.
       brokeOffHere = (brokeOffHere && status === "processing") || ownMark(letter);
       if (!brokeOffHere) dropNote("reading", id); // an old note: finished or marked anew elsewhere meanwhile
@@ -193,7 +199,8 @@ async function readHere(id: string, force: boolean): Promise<ReadResult> {
         const pages = await loadPages(letter);
         if (!stillOpen()) return "nothing";
         // Hidden pages are not read; the list itself (and which attachments stay open) stays as the owner left it.
-        result = await readWithAi(pages, letter.meta.hidden_pages);
+        // "Streng vertraulich": only pictures with the black boxes burned in leave the device (Schwärzen).
+        result = await readWithAi(pages, letter.meta.hidden_pages, isConfidential(letter) ? { boxes: letter.meta.redactions, texts: letter.meta.redacted_text } : null);
         if (!stillOpen()) return "nothing";
         // A part left out can mean an old tab that no longer finds its readers (Prüfrunde 6): then nothing is saved.
         if (result.meta.ai_skipped.length && !(await appIsCurrent(true))) {
@@ -273,7 +280,7 @@ async function saveError(id: string, code: string): Promise<boolean> {
 /** The letter as the AI read it, keeping what the owner chose by hand. */
 async function resultFor(letter: Letter, result: AiResult) {
   const pub = { ...result.pub };
-  const meta = { ...result.meta, ai_model: AI_MODEL, ai_meta: result.aiMeta, read_pages: letter.record.pages.length, fingerprint: null, hidden_pages: letter.meta.hidden_pages, open_attachments: letter.meta.open_attachments, page_names: letter.meta.page_names };
+  const meta = { ...result.meta, ai_model: AI_MODEL, ai_meta: result.aiMeta, read_pages: letter.record.pages.length, fingerprint: null, hidden_pages: letter.meta.hidden_pages, open_attachments: letter.meta.open_attachments, page_names: letter.meta.page_names, confidential: isConfidential(letter), redactions: letter.meta.redactions, redacted_text: letter.meta.redacted_text };
   // Own folders chosen earlier (by hand or by an earlier reading) stay; the AI only fills an empty list.
   // Checked against a fresh list, so a folder made on another device counts too; when the list cannot be
   // read, the letter keeps what it has (Prüfrunde 4).
@@ -287,6 +294,9 @@ async function resultFor(letter: Letter, result: AiResult) {
     meta.folder = letter.meta.folder;
     meta.folder_manual = true;
   }
+  // Secrets marked by hand or filled in stay (Schwärzen, Schritt 4); none of them may stand in the title.
+  meta.facts = keepSecrets(meta.facts, letter.meta.facts);
+  pub.title = titleWithoutSecrets(pub.title, meta.facts, letter.meta.redacted_text);
   // Keep an existing deadline when the model cannot read the new one clearly.
   if (meta.deadline_unclear && letter.pub.deadline) {
     pub.deadline = letter.pub.deadline;

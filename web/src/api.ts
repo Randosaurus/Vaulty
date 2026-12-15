@@ -125,6 +125,8 @@ export interface VaultRecord extends RecordModel {
   own_folders?: Wrap | null;
   /** Stichwort for SPLIT in the mail import, locked with the Schlüssel; null = the default (mail-split-store.ts). */
   mail_split?: Wrap | null;
+  /** Stichwort for confidential mails (Schwärzen, Schritt 5), locked with the Schlüssel; null = off. */
+  mail_secret?: Wrap | null;
 }
 
 export interface DeviceRecord extends RecordModel {
@@ -270,8 +272,11 @@ export interface DocumentRecord extends RecordModel {
   deadline: string;
   key_wrap: Wrap | null;
   meta: Wrap | null;
-  ai_status: "" | "pending" | "processing" | "done" | "error";
+  /** "waiting": marked "streng vertraulich", nothing reads it before the owner has marked it (Schwärzen, NEXTSTEPS 1). */
+  ai_status: "" | "pending" | "processing" | "done" | "error" | "waiting";
   ai_error: string;
+  /** "Streng vertraulich", also readable on the server (Schwärzen): it then waits whenever it gets new pages. */
+  confidential?: boolean;
   /** In the Papierkorb since (empty = not). */
   trashed: string;
   created: string;
@@ -295,9 +300,14 @@ export function newRecordId(): string {
  * so it is locked with that one's key, not with the one sent now (Prüfrunde 6).
  */
 export async function createLockedDocument(
-  id: string, title: string, keyWrap: Wrap, meta: Wrap, pages: Uint8Array[]
+  id: string, title: string, keyWrap: Wrap, meta: Wrap, pages: Uint8Array[], confidential = false
 ): Promise<{ record: DocumentRecord; existed: boolean }> {
   const data = new FormData();
+  // "Streng vertraulich" (Schwärzen): it waits from its first moment, before any device could read it.
+  if (confidential) {
+    data.append("confidential", "true");
+    data.append("ai_status", "waiting");
+  }
   data.append("id", id);
   data.append("owner", currentUserId());
   data.append("title", title);
@@ -335,8 +345,11 @@ export async function updateDocument(doc: DocumentRecord, data: Record<string, u
   return documents().update(doc.id, data, onVersion(doc)).catch(conflictAware);
 }
 
-export async function appendLockedPages(doc: DocumentRecord, pages: Uint8Array[]): Promise<DocumentRecord> {
+export async function appendLockedPages(doc: DocumentRecord, pages: Uint8Array[], waiting = false): Promise<DocumentRecord> {
   const data = new FormData();
+  // A new page of a letter marked "streng vertraulich" has no black boxes yet: the letter waits again, in the same
+  // change, so no device reads the new page unmarked (Schwärzen).
+  if (waiting) data.append("ai_status", "waiting");
   pages.forEach((p, i) => data.append("pages+", new Blob([p as BlobPart], { type: "application/octet-stream" }), `seite${doc.pages.length + i + 1}.bin`));
   return updateDocument(doc, data);
 }
@@ -473,6 +486,10 @@ export async function saveMailRecipient(vault: VaultRecord, recipient: string, s
 
 export async function saveMailSplit(vault: VaultRecord, word: Wrap): Promise<VaultRecord> {
   return pb.collection<VaultRecord>("vaults").update(vault.id, { mail_split: word }, onVersion(vault));
+}
+
+export async function saveMailSecret(vault: VaultRecord, word: Wrap): Promise<VaultRecord> {
+  return pb.collection<VaultRecord>("vaults").update(vault.id, { mail_secret: word }, onVersion(vault));
 }
 /** Sign of life for the Totmannschalter: sent every time the Tresor is opened. */
 /** The server's time of the sign of life; "" when there is no Mappe (then nothing needs one). */

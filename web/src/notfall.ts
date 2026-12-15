@@ -30,7 +30,7 @@ const BANK_LABEL = new RegExp(bankDetails.label, "i");
 const IBAN = new RegExp(bankDetails.iban, "i");
 
 export function isNumberFact(f: Fact): boolean {
-  return NUMBER_LABEL.test(f.label) && !SECRET_LABEL.test(f.label) && !DATE_LABEL.test(f.label)
+  return f.secret !== true && NUMBER_LABEL.test(f.label) && !SECRET_LABEL.test(f.label) && !DATE_LABEL.test(f.label)
     && f.value.length <= 60 && !/[€$]/.test(f.value) && !DATE_VALUE.test(f.value.trim());
 }
 
@@ -174,7 +174,7 @@ export function relatedCancellation(current: ListInput, letters: ListInput[]): L
 function listNumbers(letters: ListInput[], accepts = isListFact): EntryNumber[] {
   // A value the same letter also names as a secret (PIN, code, ...) never goes in.
   // Compared without spaces, dots, slashes and dashes: a code written two ways is still the code (Prüfrunde 4).
-  const secrets = new Set(letters.flatMap((letter) => letter.facts).filter((f) => SECRET_LABEL.test(f.label)).map((f) => secretKey(f.value)));
+  const secrets = new Set(letters.flatMap((letter) => letter.facts).filter((f) => f.secret === true || SECRET_LABEL.test(f.label)).map((f) => secretKey(f.value)));
   const facts = letters.flatMap((letter) => letter.facts)
     .filter((fact) => accepts(fact) && !secrets.has(secretKey(fact.value)) && !isMasked(fact.value))
     .map((fact) => ({ art: listLabel(fact.label) ?? "Vertragsnr.", wert: clean(fact.value), order: agreementKind(fact.label) ? 0 : customerNumber(fact.label) ? 1 : 2 }));

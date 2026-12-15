@@ -6,7 +6,7 @@ import { emptyMeta } from "./letter";
 import { MAIL_MIME } from "./mail-view";
 import { splitGroups, splitIds, type SplitFile } from "./mail-split";
 import type { MailParseAnswer } from "./mail-parse-worker";
-import { openSplitWord } from "./mail-split-store";
+import { openSecretWord, openSplitWord } from "./mail-split-store";
 import { readLetter } from "./read-letter";
 import * as session from "./session";
 import { appIsCurrent } from "./ui";
@@ -24,13 +24,13 @@ async function getIfPresent(id: string) {
 const MAIL_TIME_LIMIT = 20_000;
 
 /** Subject, sender and text of a mail, and its attachments for SPLIT, worked out in a worker (mail-parse-worker.ts). */
-function parseInTime(bytes: Uint8Array, word: string): Promise<MailParseAnswer> {
+function parseInTime(bytes: Uint8Array, word: string, secretWord: string): Promise<MailParseAnswer> {
   const worker = new Worker(new URL("./mail-parse-worker.ts", import.meta.url), { type: "module" });
   return new Promise<MailParseAnswer>((resolve) => {
     const timer = setTimeout(() => resolve({ ok: false }), MAIL_TIME_LIMIT);
     worker.onmessage = (event: MessageEvent<MailParseAnswer>) => { clearTimeout(timer); resolve(event.data); };
     worker.onerror = () => { clearTimeout(timer); resolve({ ok: false }); };
-    worker.postMessage({ bytes, word }); // a copy: the mail itself is filed as it came
+    worker.postMessage({ bytes, word, secretWord }); // a copy: the mail itself is filed as it came
   }).finally(() => worker.terminate());
 }
 
@@ -53,6 +53,9 @@ async function runImport(onStored?: () => void) {
   // A vault that cannot be loaded right now (network) is no answer: the mails wait for the next try instead
   // of being filed whole by mistake (Prüfrunde 5).
   let splitWord = "";
+  // Stichwort for confidential mails (Schwärzen, Schritt 5); null = stored but cannot be opened: then every mail is
+  // filed confidential, never read by mistake.
+  let secretWord: string | null = "";
   if (inbox.pending.length) {
     // An old tab after an update cannot open the mails properly (SPLIT would be filed whole): they wait for
     // a tab on the current version, the hint "Bitte neu laden" says so (Prüfrunde 5).
@@ -60,6 +63,7 @@ async function runImport(onStored?: () => void) {
     const vault = await getVault().catch(() => undefined);
     if (vault === undefined) return { imported: 0, failed: inbox.pending.length };
     splitWord = await openSplitWord(vault).catch(() => "");
+    secretWord = await openSecretWord(vault).catch(() => null);
   }
   let imported = 0;
   let failed = 0;
@@ -91,7 +95,7 @@ async function runImport(onStored?: () => void) {
         let parsed: MailParseAnswer = { ok: false };
         if (!brokeOffHere) {
           addNote("mailParse", id);
-          parsed = await parseInTime(raw, splitWord);
+          parsed = await parseInTime(raw, splitWord, secretWord ?? "");
           dropNote("mailParse", id);
           // A mail reader that did not answer can mean an old tab that no longer finds it (Prüfrunde 6): then the
           // mail stays queued for a tab on the current version instead of being filed whole.
@@ -99,11 +103,17 @@ async function runImport(onStored?: () => void) {
         }
         const details = parsed.ok ? parsed.details : undefined;
         if (!stillOpen()) return "stop";
+        // Confidential: the word in the subject; a mail whose subject cannot be read counts as confidential too
+        // while the word is set. It then waits for its black boxes, nothing of it goes to the AI before.
+        // Looked for in the whole subject (the worker), not in the title cut to 300 characters (Prüfrunde 8).
+        const confidential = secretWord === null || (secretWord !== "" && (!parsed.ok || parsed.secret));
+        const subject = withoutWord(details?.title ?? "", secretWord ?? "");
         const groups = parsed.ok && parsed.files.length ? splitGroups(parsed.files) : [];
         if (groups.length > 1) {
-          made = await fileSplit(id, groups, details?.title ?? "", splitWord, onStored, stillOpen);
+          made = await fileSplit(id, groups, subject, splitWord, confidential, onStored, stillOpen);
         } else {
-          await createOnce(id, () => createLetter([{ mime: MAIL_MIME, bytes: raw }], id, details?.title ?? "Importierte Mail", details?.meta));
+          const meta = { ...(details?.meta ?? emptyMeta()), confidential };
+          await createOnce(id, () => createLetter([{ mime: MAIL_MIME, bytes: raw }], id, (details ? subject || "Mail ohne Betreff" : "Importierte Mail"), meta));
           made = [id];
           onStored?.();
         }
@@ -122,6 +132,11 @@ async function runImport(onStored?: () => void) {
   }
 }
 
+/** The subject without the Stichwort (it was only meant for Vaulty). */
+function withoutWord(subject: string, word: string): string {
+  return word ? subject.split(/\s+/).filter((w) => w !== word).join(" ").trim() : subject;
+}
+
 /** Creates a letter unless another unlocked device has already created this same one meanwhile. */
 async function createOnce(id: string, create: () => Promise<unknown>): Promise<void> {
   try {
@@ -138,7 +153,8 @@ async function createOnce(id: string, create: () => Promise<unknown>): Promise<v
  * already made in an earlier, broken-off try are kept. Returns the ids of the letters made now.
  */
 async function fileSplit(
-  mailId: string, groups: SplitFile[][], subject: string, word: string, onStored: (() => void) | undefined, stillOpen: () => boolean
+  mailId: string, groups: SplitFile[][], subject: string, word: string, confidential: boolean,
+  onStored: (() => void) | undefined, stillOpen: () => boolean
 ): Promise<string[]> {
   const ids = await splitIds(mailId, groups.length);
   // A first title until the AI has read the letter: the file name, for the images the subject without the word.
@@ -155,7 +171,7 @@ async function fileSplit(
     const single = group.length === 1 && !group[0].mime.startsWith("image/");
     const title = single ? group[0].filename.replace(/\.[^.]{1,8}$/, "").trim() || group[0].filename : imagesTitle;
     const visual = (f: SplitFile) => f.mime === "application/pdf" || f.mime.startsWith("image/");
-    const meta = { ...emptyMeta(), page_names: group.map((f) => (visual(f) ? "" : f.filename)) };
+    const meta = { ...emptyMeta(), page_names: group.map((f) => (visual(f) ? "" : f.filename)), confidential };
     await createOnce(letterId, () => createLetter(group.map((f) => ({ mime: f.mime, bytes: f.bytes })), letterId, title.slice(0, 300), meta));
     made.push(letterId);
     onStored?.();
