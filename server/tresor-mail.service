@@ -8,10 +8,9 @@ Type=simple
 User=tresor
 Group=tresor
 LoadCredential=smtp-config:/etc/msmtprc
-# Its folder is created first, also on a fresh server (Prüfrunde 4). "+": this one step runs as root.
-# systemd still sets up the sandbox for it, so ReadWritePaths below starts with "-" (skipped while the
-# folder is missing); the main program gets its own sandbox afterwards, with the folder (tested 07.12.).
-ExecStartPre=+/usr/bin/install -d -o tresor -g tresor -m 0700 /opt/tresor/pb_data/mail-import
+# Its folder is created by tresor.service, as the tresor user: root never writes into pb_data, which that
+# user controls (a link there could point anywhere). Until it exists, ReadWritePaths below is skipped ("-"),
+# the program cannot write and fails, and systemd tries again after RestartSec.
 ExecStart=/usr/local/sbin/tresor-mail
 UMask=0077
 # Handles mail from the internet (Prüfrunde 2, C6): it never opens the database, PocketBase hands it

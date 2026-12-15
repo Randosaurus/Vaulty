@@ -8,6 +8,8 @@ User=tresor
 Group=tresor
 WorkingDirectory=/opt/tresor
 # nur lokal erreichbar; nach aussen spaeter nur ueber den HTTPS-Vorbau
+# Folder of the mail import (tresor-mail.service), made here as the tresor user, never by root
+ExecStartPre=/usr/bin/install -d -m 0700 /opt/tresor/pb_data/mail-import
 ExecStart=/opt/tresor/pocketbase serve --http=127.0.0.1:8090 --dir=/opt/tresor/pb_data --publicDir=/opt/tresor/pb_public --hooksDir=/opt/tresor/pb_hooks --migrationsDir=/opt/tresor/pb_migrations --origins=https://tresor.example.com
 # STRATO mailbox for "Passwort vergessen" and "Anmeldeadresse ändern" (root only, read by systemd)
 EnvironmentFile=-/etc/tresor-smtp.env
