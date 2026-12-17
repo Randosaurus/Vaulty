@@ -305,6 +305,18 @@ The app is in German. Button and menu names are quoted here in German, as the us
   * Settings on a computer: ![Settings on a computer](pics/pc-settings.png)
   * On a phone, home page light and dark, a letter: ![Home page on a phone, light](pics/phone-home-light.png) ![Home page on a phone, dark](pics/phone-home-dark.png) ![Letter page on a phone](pics/phone-letter.png)
 
+### Finally: is anything especially important to you?
+
+* **What it is about:** The user brings in their own wishes. At this point they only know roughly what Vaulty can do and have not used it yet. So do not ask for new ideas in general, ask instead: "Is there a feature that would be especially important to you in your vault?"
+* **For the AI:**
+
+  * First check whether Vaulty already does it (this blueprint, the code). If so, tell the user briefly where to find it in the app.
+  * If it does so only in part, check whether an existing feature can be extended, before thinking of a new one.
+  * Otherwise explain in plain words whether and how it can be built, and the effort (scale at the top of this part). It goes into the summary like the answers to the questions.
+  * If the wish touches security (key, sign-in, who can read what, the server, what goes to the AI), say so clearly: the security review (part 5 F) is then a must, after bigger changes in several rounds.
+  * Tell the user they can bring in further ideas later too, once they have used Vaulty for a while (part 6.2).
+  * No wish is a fine answer too.
+
 ### After the interview
 
 Before anything is ordered or changed, summarize for the user what will be built, in three groups:
