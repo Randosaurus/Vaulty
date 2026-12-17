@@ -29,6 +29,19 @@ You may use Vaulty for your private documents and for the documents of your own 
 
 Goal: a few hours of active work for the user. The whole setup stretches over 1-2 calendar days, because some providers take a while to activate accounts and the backup is tested for a day before it is locked for good (4.9). Everyone gets their own server, nobody gets access to someone else's.
 
+### Security review history
+
+This refers to the delivered version (1.1), not to a setup with own changes.
+
+* 10 review rounds, 61 review reports in total (the reports themselves are not part of this package).
+* Models involved: Claude Fable, Opus and Sonnet, GPT Astra and Sol, each at maximum effort.
+* Code reviews, plus targeted attack tests by Fable, Opus and Sonnet against a local copy of the app (Opus partly also against the live server of the original project). The GPT models refused attack tests, even against a local copy: they did code reviews and at most ran the existing tests.
+* Fixes were checked in subsequent review rounds for completeness and potential regressions. Minor fixes from the final round were verified by the development session itself.
+* No professional, paid audit: Vaulty is a private project.
+* **Important:** own rebuilds of the app are not covered by these reviews. That is what the security review at the end of the setup is for (part 5 F).
+
+**For the AI:** If the user asks about security, tell them this history as it is, including the last two points.
+
 ---
 
 ## Part 1: Pre-check (before anything is ordered)
