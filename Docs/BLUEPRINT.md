@@ -31,12 +31,13 @@ Goal: a few hours of active work for the user. The whole setup stretches over 1-
 
 ### Security review history
 
-This refers to the delivered version (1.1), not to a setup with own changes.
+This refers to the delivered version (1.2), not to a setup with own changes.
 
 * 10 review rounds, 61 review reports in total (the reports themselves are not part of this package).
 * Models involved: Claude Fable, Opus and Sonnet, GPT Astra and Sol, each at maximum effort.
 * Code reviews, plus targeted attack tests by Fable, Opus and Sonnet against a local copy of the app (Opus partly also against the live server of the original project). The GPT models refused attack tests, even against a local copy: they did code reviews and at most ran the existing tests.
 * Fixes were checked in subsequent review rounds for completeness and potential regressions. Minor fixes from the final round were verified by the development session itself.
+* **Check with free security tools (18.12.2026).** After the review rounds, seven classic scanners that do not think like an AI but try thousands of known patterns: npm audit (dependencies), Gitleaks (the whole Git history, 600 commits, for leaked passwords and keys), ShellCheck and Bandit (the server scripts), Semgrep (124 code files), Nuclei (about 21,400 requests) and OWASP ZAP (active scan, with and without sign-in). ZAP and Nuclei ran only against a local copy behind the real Caddy configuration; against the live server there were only a few normal requests (certificate, TLS versions, headers, port 22 closed). **Result: no real finding.** Two small hardening hints were fixed right away: API answers are no longer kept in the browser cache (`Cache-Control: no-store`), and other sites may not embed Vaulty's files (`Cross-Origin-Resource-Policy`). A third hint (the older CSP reporting directive `report-uri`) was kept deliberately: it works everywhere, and the newer one would send reports in a different format. These scanners know common mistakes, not Vaulty's own logic (stamp, key, redacting); that is what the review rounds above covered.
 * No professional, paid audit: Vaulty is a private project.
 * **Important:** own rebuilds of the app are not covered by these reviews. That is what the security review at the end of the setup is for (part 5 F).
 

@@ -42,7 +42,17 @@ tresor.example.com {
 		-Server
 		# reverse_proxy names itself in "Via: 1.1 Caddy" (Prüfrunde 3, A14); deletions apply when the answer goes out
 		-Via
+		# Other sites may not embed Vaulty's files (tool check 18.12.2026, ZAP/Nuclei)
+		Cross-Origin-Resource-Policy "same-origin"
 	}
+
+	# API answers (titles, deadlines, account data) never go into the browser cache (tool check 18.12.2026).
+	# Not for /api/files: pages and attachments are locked anyway, and caching them saves downloads.
+	@api_nocache {
+		path /api/*
+		not path /api/files/*
+	}
+	header @api_nocache Cache-Control "no-store"
 
 	# Jede Anfrage von aussen ist markiert: PocketBase lehnt damit Verwalter-Anfragen ab, die Verwaltung geht nur
 	# ueber den SSH-Tunnel (pb_hooks/security.pb.js, Pruefrunde 5). Caddy setzt den Wert, ein mitgeschickter wird ersetzt.
